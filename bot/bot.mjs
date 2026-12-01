@@ -4,6 +4,10 @@
 //
 //   BOT_KEY=0x... SEPOLIA_RPC_URL=https://... HUSHDICE_ADDRESS=0x... node bot/bot.mjs          # join open tables and play them
 //   ... node bot/bot.mjs --policy-test                                                         # offline check of the decision rule
+//   SEPOLIA_RPC_URL=... HUSHDICE_ADDRESS=... node bot/bot.mjs --dry                            # read-only: what it would do, sends nothing
+//
+// It joins an open table only after it has waited JOIN_AFTER_S seconds (default 60), so two people who share a table number
+// get to play each other first; the bot takes the seat only when nobody came.
 //
 // Policy (simple and honest about it): count how many dice show face f in its own hand (1s wild unless f = 1), expect a third
 // (wild) or a sixth (bid on 1s) of the opponent's hidden dice to match, and call "liar" when the standing bid is more than
@@ -50,7 +54,10 @@ if (process.argv.includes("--policy-test")) {
   process.exit(0);
 }
 
-const { BOT_KEY, SEPOLIA_RPC_URL, HUSHDICE_ADDRESS } = process.env;
+const DRY = process.argv.includes("--dry");
+const { SEPOLIA_RPC_URL, HUSHDICE_ADDRESS } = process.env;
+const BOT_KEY = process.env.BOT_KEY || (DRY ? ethers.Wallet.createRandom().privateKey : "");
+const JOIN_AFTER_S = Number(process.env.JOIN_AFTER_S || 60);
 if (!BOT_KEY || !SEPOLIA_RPC_URL || !HUSHDICE_ADDRESS) { console.error("set BOT_KEY, SEPOLIA_RPC_URL, HUSHDICE_ADDRESS"); process.exit(2); }
 const { createInstance, SepoliaConfig } = await import("@zama-fhe/relayer-sdk/node");
 const provider = new ethers.JsonRpcProvider(SEPOLIA_RPC_URL);
@@ -72,31 +79,44 @@ async function myDice(id, round, seat, n) {
 }
 
 const cache = new Map(); // id:round -> dice
+const firstSeen = new Map(); // open table id -> when the bot first saw it
+const act = async (what, fn) => { log(DRY ? `would ${what}` : what); if (!DRY) await (await fn()).wait(); };
 async function step() {
   const n = Number(await c.gameCount());
   for (let id = Math.max(1, n - 20); id <= n; id++) {
     const g = await c.getGame(id);
     const players = g.players.map((a) => a.toLowerCase());
     const phase = Number(g.phase);
-    if (phase === 0 && players[0] !== me.toLowerCase() && players[1] === ethers.ZeroAddress) { log(`join ${id}`); await (await c.join(id)).wait(); continue; }
+    if (phase === 0 && players[0] !== me.toLowerCase() && players[1] === ethers.ZeroAddress) {
+      if (!firstSeen.has(id)) firstSeen.set(id, Date.now());
+      if (Date.now() - firstSeen.get(id) >= JOIN_AFTER_S * 1000) await act(`join ${id}`, () => c.join(id));
+      continue;
+    }
     const seat = players.indexOf(me.toLowerCase());
     if (seat < 0) continue;
     if (phase === 2) { // anyone may settle; the bot does it so a judge never waits
       const h = await c.getVerdict(id);
       const r = await fhe.publicDecrypt([h]);
-      log(`settle ${id}`); await (await c.settle(id, r.abiEncodedClearValues, r.decryptionProof)).wait(); continue;
+      await act(`settle ${id}`, () => c.settle(id, r.abiEncodedClearValues, r.decryptionProof)); continue;
     }
     if (phase !== 1) continue;
     if (Number(g.turn) !== seat) {
-      if (Date.now() / 1000 > Number(g.deadline) + 5) { log(`timeout ${id}`); await (await c.claimTimeout(id)).wait(); }
+      if (Date.now() / 1000 > Number(g.deadline) + 5) await act(`timeout ${id}`, () => c.claimTimeout(id));
       continue;
     }
     const key = `${id}:${g.round}`;
     if (!cache.has(key)) cache.set(key, await myDice(id, Number(g.round), seat, Number(g.diceLeft[seat])));
     const d = decide(cache.get(key), Number(g.diceLeft[1 - seat]), Number(g.bidQty), Number(g.bidFace));
-    if (d.call) { log(`liar ${id}`); await (await c.callLiar(id)).wait(); }
-    else { log(`bid ${id} ${d.bid}`); await (await c.bid(id, d.bid[0], d.bid[1])).wait(); }
+    if (d.call) await act(`liar ${id}`, () => c.callLiar(id));
+    else await act(`bid ${id} ${d.bid}`, () => c.bid(id, d.bid[0], d.bid[1]));
   }
 }
-log(`house bot ${me} on ${HUSHDICE_ADDRESS}`);
+log(`house bot ${me} on ${HUSHDICE_ADDRESS}${DRY ? " (dry run: sends nothing)" : ""}`);
+if (DRY) {
+  // probe the read paths the live bot needs: the table list, and a public decryption of a finished call (game 1, round 1)
+  const n = Number(await c.gameCount()); log(`tables: ${n}`);
+  for (let id = 1; id <= n; id++) { const g = await c.getGame(id); log(`table ${id}: phase ${g.phase} round ${g.round} dice ${g.diceLeft} turn ${g.turn} bid ${g.bidQty}x${g.bidFace}`); }
+  if (n >= 1) { try { const h = await c.getVerdict(1); const r = await fhe.publicDecrypt([h]); log(`public decrypt of table 1 verdict: ${r.clearValues[h]} (proof ${r.decryptionProof.length} chars)`); } catch (e) { log(`public decrypt probe failed: ${e.message}`); } }
+  await step(); process.exit(0);
+}
 for (;;) { try { await step(); } catch (e) { log(`error: ${e.shortMessage || e.message}`); } await new Promise((r) => setTimeout(r, 8000)); }

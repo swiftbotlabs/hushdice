@@ -26,7 +26,9 @@ What is public by design: who bid what and when, how many dice each player has l
 - Web: `web/` (Vite). Connect a wallet on Sepolia, open a table, share its number, both press "Show my dice", bid, call.
   After a round, "Recompute its verdict" decrypts that round's dice (public now) and checks the contract's count.
 - Practice alone: `bot/bot.mjs` is a house player with its own key. It can decrypt only its own dice, exactly like you, so it can't cheat
-  either. `node bot/bot.mjs --policy-test` shows its decision rule offline.
+  either. It takes an open table only after 60 s (`JOIN_AFTER_S`), so a friend you shared the number with gets the seat first.
+  `node bot/bot.mjs --policy-test` shows its decision rule offline; `--dry` reads the live tables and says what it would do, sending nothing.
+  `scripts/vs-bot-sepolia.ts` plays a whole game against it from the command line.
 
 ## Run the tests
 ```
@@ -39,7 +41,11 @@ settle (proof check + next roll) 1.46M.
 
 ## Contracts
 - `contracts/HushDice.sol`: tables, encrypted rolls, bids, calls, settlement, timeouts, post-round audit.
-- Sepolia address: (after deploy)
+- Sepolia: [`0x2f1a9c96dfBc850145f2886A463da99682e24030`](https://sepolia.etherscan.io/address/0x2f1a9c96dfBc850145f2886A463da99682e24030)
+  (deploy tx [`0x08159d4a…`](https://sepolia.etherscan.io/tx/0x08159d4a2737e83891c30e2bcc3b9aeccedb1002e0032e70b14d9cba12135a1c)).
+  First live round, table 1: each player decrypted only their own dice through the relayer, a bid of three 4s was called, the
+  verdict was publicly decrypted (true: 4 fours plus 3 wild ones) and `settle` checked the decryption proof on chain
+  ([settle tx](https://sepolia.etherscan.io/tx/0x04d6509190c190aa187d84c5f5cb3464de9ec15ad0454782134922fea6cb2d11)).
 
 ## Credits
 Scaffolded from [zama-ai/fhevm-hardhat-template](https://github.com/zama-ai/fhevm-hardhat-template) (BSD-3-Clause-Clear, see LICENSE).
