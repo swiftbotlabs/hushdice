@@ -79,12 +79,15 @@ async function myDice(id, round, seat, n) {
 }
 
 const cache = new Map(); // id:round -> dice
+const finished = new Set(); // tables that are over: never read again
 const firstSeen = new Map(); // open table id -> when the bot first saw it
 const act = async (what, fn) => { log(DRY ? `would ${what}` : what); if (!DRY) await (await fn()).wait(); };
 async function step() {
   const n = Number(await c.gameCount());
   for (let id = Math.max(1, n - 20); id <= n; id++) {
+    if (finished.has(id)) continue;
     const g = await c.getGame(id);
+    if (Number(g.phase) === 3) { finished.add(id); continue; }
     const players = g.players.map((a) => a.toLowerCase());
     const phase = Number(g.phase);
     if (phase === 0 && players[0] !== me.toLowerCase() && players[1] === ethers.ZeroAddress) {
