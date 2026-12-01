@@ -15,8 +15,10 @@ button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line
 input,select{font:inherit;background:#0c1018;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1 1 140px}
 .dice{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
-.die{width:58px;height:58px;border-radius:14px;background:#f4f1ea;color:#1b1b1b;font:800 30px/58px system-ui;text-align:center}
-.die.hidden{background:#2a3248;color:#7d879c;font-size:22px}
+.die{width:58px;height:58px;border-radius:14px;background:#f4f1ea;position:relative;box-shadow:0 3px 0 #c9c2b4}
+.pip{position:absolute;width:11px;height:11px;border-radius:50%;background:#1b1b1b}
+.die.rolled{animation:pop .35s ease-out}@keyframes pop{0%{transform:scale(.6) rotate(-20deg)}100%{transform:none}}
+.die.hidden{background:#2a3248;color:#7d879c;font:800 22px/58px system-ui;text-align:center;box-shadow:none}
 .bid{font-size:26px;font-weight:800}.ok{color:var(--ok)}.no{color:var(--no)}
 #log{font:13px/1.6 ui-monospace,monospace;color:var(--mut);max-height:220px;overflow:auto;white-space:pre-wrap}
 </style>
@@ -56,6 +58,8 @@ input,select{font:inherit;background:#0c1018;color:var(--ink);border:1px solid v
     </div>
     <div class="row" style="margin-top:10px"><button id="settle" class="ghost" disabled>Settle the call</button><button id="timeout" class="ghost" disabled>Claim timeout</button></div>
     <p id="verdict"></p>
+    <div class="row" style="margin-top:6px"><div><label class="mut" for="auditRound">Check a finished round</label><input id="auditRound" inputmode="numeric" placeholder="round number"></div><button id="audit" class="ghost" disabled>Recompute its verdict</button></div>
+    <div id="auditOut" class="mut"></div>
   </section>
 
   <section class="panel"><h2>What happened</h2><div id="log"></div></section>

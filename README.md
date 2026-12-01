@@ -24,6 +24,7 @@ What is public by design: who bid what and when, how many dice each player has l
 
 ## Play
 - Web: `web/` (Vite). Connect a wallet on Sepolia, open a table, share its number, both press "Show my dice", bid, call.
+  After a round, "Recompute its verdict" decrypts that round's dice (public now) and checks the contract's count.
 - Practice alone: `bot/bot.mjs` is a house player with its own key. It can decrypt only its own dice, exactly like you, so it can't cheat
   either. `node bot/bot.mjs --policy-test` shows its decision rule offline.
 
@@ -42,4 +43,4 @@ settle (proof check + next roll) 1.46M.
 
 ## Credits
 Scaffolded from [zama-ai/fhevm-hardhat-template](https://github.com/zama-ai/fhevm-hardhat-template) (BSD-3-Clause-Clear, see LICENSE).
-Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT).
+Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT). Sound effects: Kenney (kenney.nl), CC0, licence files in `web/public/sfx/`.

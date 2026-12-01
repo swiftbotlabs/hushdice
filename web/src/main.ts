@@ -2,6 +2,8 @@ import { BrowserProvider, Contract, JsonRpcSigner, getAddress } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import { HUSHDICE_ADDRESS, HUSHDICE_ABI } from "./contract";
 
+// CC0 sound effects by Kenney (kenney.nl): web/public/sfx, licence files included.
+const sfx = (n: string) => { try { const a = new Audio(`./sfx/${n}.ogg`); a.volume = 0.5; void a.play(); } catch { /* sound is optional */ } };
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = (m: string) => { const el = $("log"); el.textContent = `${new Date().toISOString().slice(11, 19)}  ${m}\n` + el.textContent; };
 
@@ -67,13 +69,20 @@ async function refresh() {
   $<HTMLButtonElement>("liar").disabled = !(myTurn && state.bidFace);
   $<HTMLButtonElement>("reveal").disabled = !(seat >= 0 && state.phase === 1);
   $<HTMLButtonElement>("settle").disabled = state.phase !== 2;
+  $<HTMLButtonElement>("audit").disabled = !(state.round > 1 || state.phase === 3);
   $<HTMLButtonElement>("timeout").disabled = !(state.phase === 1 && Date.now() / 1000 > state.deadline);
 }
+
+const PIPS: Record<number, [number, number][]> = {
+  1: [[50, 50]], 2: [[28, 28], [72, 72]], 3: [[26, 26], [50, 50], [74, 74]], 4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]], 6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
+};
+const face = (n: number) => `<div class="die rolled" aria-label="${n}">${(PIPS[n] || []).map(([x, y]) => `<i class="pip" style="left:calc(${x}% - 5.5px);top:calc(${y}% - 5.5px)"></i>`).join("")}</div>`;
 
 function drawMine() {
   const n = seat >= 0 && state ? state.diceLeft[seat] : 0;
   $("mine").innerHTML = Array.from({ length: n }, (_, i) =>
-    myDice ? `<div class="die">${myDice[i]}</div>` : '<div class="die hidden">?</div>').join("");
+    myDice ? face(myDice[i]) : '<div class="die hidden">?</div>').join("");
 }
 
 async function revealMine() {
@@ -86,6 +95,7 @@ async function revealMine() {
   const res = await fhe.userDecrypt(handles.map((h) => ({ handle: h, contractAddress: HUSHDICE_ADDRESS })), kp.privateKey, kp.publicKey,
     sig.replace("0x", ""), [HUSHDICE_ADDRESS], me, start, 1);
   myDice = handles.map((h) => Number((res as Record<string, unknown>)[h]));
+  sfx("pop");
   log(`Your dice, decrypted only in this browser: ${myDice.join(" ")}`);
   drawMine();
 }
@@ -96,8 +106,32 @@ async function settle() {
   log("Asking the decryption network for the verdict bit (public decryption)…");
   const r = await fhe.publicDecrypt([h]);
   const right = Boolean((r.clearValues as Record<string, unknown>)[h]);
+  sfx(right ? "hurt" : "win");
   $("verdict").innerHTML = right ? '<span class="ok">The bid was right: the caller loses a die.</span>' : '<span class="no">The bid was wrong: the bidder loses a die.</span>';
   await send("Settle", c.settle(gameId, r.abiEncodedClearValues, r.decryptionProof));
+}
+
+/** After a round is settled its dice are publicly decryptable: anyone can recompute the count the contract made under encryption. */
+async function audit() {
+  if (!fhe) return;
+  const round = Number($<HTMLInputElement>("auditRound").value || state.round - 1);
+  const ev = (await c.queryFilter(c.filters.Settled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
+  const bids = (await c.queryFilter(c.filters.Bid(gameId))).filter((e: any) => Number(e.args.round) === round) as any[];
+  if (!ev || !bids.length) throw new Error(`round ${round} has no settled call to check`);
+  const last = bids[bids.length - 1].args;
+  const rolled = (await c.queryFilter(c.filters.Rolled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
+  const n = [Number(rolled.args.dice0), Number(rolled.args.dice1)];
+  const hands: number[][] = [];
+  for (const s of [0, 1]) {
+    const hs: string[] = (await c.getDice(gameId, round, s)).slice(0, n[s]);
+    const r = await fhe.publicDecrypt(hs);
+    hands.push(hs.map((h) => Number((r.clearValues as Record<string, unknown>)[h])));
+  }
+  const f = Number(last.face), q = Number(last.qty);
+  const count = hands.flat().filter((d) => d === f || (f !== 1 && d === 1)).length;
+  const right = count >= q;
+  $("auditOut").innerHTML = `Round ${round}: hands ${hands.map((h) => h.join(" ")).join(" | ")}. Bid: at least ${q} × ${f}; the table had ${count}. ` +
+    `The bid was ${right ? "right" : "wrong"}; the contract said ${ev.args.bidWasRight ? "right" : "wrong"}: ${right === ev.args.bidWasRight ? '<span class="ok">match</span>' : '<span class="no">MISMATCH</span>'}.`;
 }
 
 function on(id: string, fn: () => Promise<void>) {
@@ -113,8 +147,9 @@ on("create", async () => {
 on("join", async () => { gameId = BigInt($<HTMLInputElement>("gid").value); myDice = null; await send("Join", c.join(gameId)); });
 on("watch", async () => { gameId = BigInt($<HTMLInputElement>("gid").value); myDice = null; });
 on("reveal", revealMine);
-on("bid", async () => { await send("Bid", c.bid(gameId, Number($<HTMLSelectElement>("qty").value), Number($<HTMLSelectElement>("face").value))); });
-on("liar", async () => { await send("Liar!", c.callLiar(gameId)); });
+on("audit", audit);
+on("bid", async () => { sfx("click"); await send("Bid", c.bid(gameId, Number($<HTMLSelectElement>("qty").value), Number($<HTMLSelectElement>("face").value))); });
+on("liar", async () => { sfx("star"); await send("Liar!", c.callLiar(gameId)); });
 on("settle", async () => { await settle(); myDice = null; });
 on("timeout", async () => { await send("Claim timeout", c.claimTimeout(gameId)); myDice = null; });
 
