@@ -26,15 +26,28 @@ async function main() {
   const log = (k: string, v: any) => console.log(JSON.stringify({ t: new Date().toISOString(), [k]: v }));
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   log("contract", addr); log("me", a.address);
+  // Public Sepolia RPCs drop connections from here now and then (undici AggregateError: ETIMEDOUT / ENETUNREACH). A transport error is not
+  // a game event: back off and re-read; the loop re-reads the state every turn and never acts twice on the same state, so this is safe.
+  const isTransport = (e: any) => /ETIMEDOUT|ENETUNREACH|ECONNRESET|ECONNREFUSED|EAI_AGAIN|AggregateError|fetch failed|socket hang up|NETWORK_ERROR|SERVER_ERROR|TIMEOUT|UND_ERR|429|502|503|504/i
+    .test([e?.name, e?.code, e?.message, e?.shortMessage, String(e?.cause?.code || ""), String(e?.error?.message || "")].join(" "));
+  let netFails = 0;
+  const backoff = async (e: any, where: string) => {
+    netFails++; const ms = Math.min(60000, 3000 * 2 ** Math.min(netFails - 1, 5));
+    log("rpc_retry", { where, attempt: netFails, wait_ms: ms, error: String(e?.shortMessage || e?.message || e).slice(0, 120) });
+    if (netFails > 40) throw e; await sleep(ms);
+  };
+  const rpc = async <T>(where: string, fn: () => Promise<T>): Promise<T> => {
+    for (;;) { try { const v = await fn(); netFails = 0; return v; } catch (e: any) { if (!isTransport(e)) throw e; await backoff(e, where); } }
+  };
   let id: bigint;
   if (process.env.RESUME_ID) id = BigInt(process.env.RESUME_ID);
   else {
-    id = await c.connect(a).create.staticCall();
-    const tx = await c.connect(a).create(); await tx.wait(); log("create", { id: id.toString(), tx: tx.hash });
+    id = await rpc("create.static", () => c.connect(a).create.staticCall());
+    const tx = await rpc<any>("create", () => c.connect(a).create()); await rpc("create.wait", () => tx.wait()); log("create", { id: id.toString(), tx: tx.hash });
   }
   // wait for the bot (it waits JOIN_AFTER_S, default 60 s, before taking a seat)
   for (let i = 0; ; i++) {
-    const g = await c.getGame(id);
+    const g: any = await rpc<any>("getGame", () => c.getGame(id));
     if (Number(g.phase) !== 0) { log("joined", g.players[1]); break; }
     if (i > 40) throw new Error("bot did not join within ~5 min: is bot/bot.mjs running?");
     await sleep(8000);
@@ -45,10 +58,10 @@ async function main() {
   const snap = (g: any) => [g.phase, g.round, g.turn, g.bidQty, g.bidFace, g.diceLeft[0], g.diceLeft[1]].map(String).join(":");
   let lastActed = ""; let reverts = 0;
   const act = async (label: string, info: any, send: () => Promise<any>, before: string) => {
-    try { const tx = await send(); await tx.wait(); log(label, { ...info, tx: tx.hash }); lastActed = before; }
-    catch (e: any) { reverts++; log(label + "_reverted", { ...info, error: e?.shortMessage || e?.message }); if (reverts > 12) throw e; await sleep(5000); }
+    try { const tx = await send(); await rpc(label + ".wait", () => tx.wait()); log(label, { ...info, tx: tx.hash }); lastActed = before; }
+    catch (e: any) { if (isTransport(e)) { await backoff(e, label); return; } reverts++; log(label + "_reverted", { ...info, error: e?.shortMessage || e?.message }); if (reverts > 12) throw e; await sleep(5000); }
   };
-  for (let turns = 0; turns < 400; turns++) {
+  for (let turns = 0; turns < 400; turns++) { try {
     const g = await c.getGame(id); const phase = Number(g.phase); const round = Number(g.round);
     if (snap(g) === lastActed) { await sleep(4000); continue; }   // stale read of the state we already acted on
     if (phase === 3) { log("over", { winner: Number(g.winner), diceLeft: g.diceLeft.map(Number) }); return; }
@@ -84,7 +97,7 @@ async function main() {
     const mv = decide(cache.get(key)!, Number(g.diceLeft[1]), Number(g.bidQty), Number(g.bidFace));
     if (mv.call) await act("callLiar", { round, against: `${g.bidQty}x${g.bidFace}` }, () => c.connect(a).callLiar(id), snap(g));
     else await act("bid", { round, qty: mv.bid![0], face: mv.bid![1] }, () => c.connect(a).bid(id, mv.bid![0], mv.bid![1]), snap(g));
-  }
+  } catch (e: any) { if (!isTransport(e)) throw e; await backoff(e, "turn"); } }
   log("stopped", "turn limit");
 }
 main().catch((e) => { console.error("ERROR", e?.shortMessage || e?.message || e); process.exit(1); });

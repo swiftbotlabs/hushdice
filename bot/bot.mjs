@@ -60,10 +60,27 @@ const BOT_KEY = process.env.BOT_KEY || (DRY ? ethers.Wallet.createRandom().priva
 const JOIN_AFTER_S = Number(process.env.JOIN_AFTER_S || 60);
 if (!BOT_KEY || !SEPOLIA_RPC_URL || !HUSHDICE_ADDRESS) { console.error("set BOT_KEY, SEPOLIA_RPC_URL, HUSHDICE_ADDRESS"); process.exit(2); }
 const { createInstance, SepoliaConfig } = await import("@zama-fhe/relayer-sdk/node");
-const provider = new ethers.JsonRpcProvider(SEPOLIA_RPC_URL);
+// Several public RPCs behind one FallbackProvider (quorum 1): one endpoint dropping connections no longer stops the bot.
+// SEPOLIA_RPC_URLS (comma-separated) adds or replaces the extras; SEPOLIA_RPC_URL stays first.
+const EXTRA_RPCS = (process.env.SEPOLIA_RPC_URLS || "https://sepolia.gateway.tenderly.co,https://1rpc.io/sepolia").split(",").map((u) => u.trim()).filter(Boolean);
+const RPCS = [...new Set([SEPOLIA_RPC_URL, ...EXTRA_RPCS])];
+const SEPOLIA = ethers.Network.from(11155111);
+const provider = new ethers.FallbackProvider(
+  RPCS.map((u, i) => ({ provider: new ethers.JsonRpcProvider(u, SEPOLIA, { staticNetwork: SEPOLIA }), priority: i + 1, stallTimeout: 4000, weight: 1 })),
+  SEPOLIA, { quorum: 1 });
 const wallet = new ethers.Wallet(BOT_KEY, provider);
 const c = new ethers.Contract(HUSHDICE_ADDRESS, ABI, wallet);
-const fhe = await createInstance({ ...SepoliaConfig, network: SEPOLIA_RPC_URL });
+// The relayer SDK reads the chain through one URL: try each RPC in turn (and retry the round) so a flaky endpoint or relayer blip at start-up
+// doesn't kill the bot (systemd would restart it, but this is quicker and logs why).
+let fhe = null;
+for (let round = 0; !fhe && round < 5; round++) {
+  for (const u of RPCS) {
+    try { fhe = await createInstance({ ...SepoliaConfig, network: u }); break; }
+    catch (e) { console.log(new Date().toISOString(), `relayer init via ${u} failed: ${String(e.message || e).split("\n")[0]}`); }
+  }
+  if (!fhe) await new Promise((r) => setTimeout(r, 5000 * (round + 1)));
+}
+if (!fhe) { console.error("relayer SDK init failed on every RPC"); process.exit(3); }
 const me = wallet.address;
 const log = (m) => console.log(new Date().toISOString(), m);
 
