@@ -1,110 +1,45 @@
-# FHEVM Hardhat Template
+# Hushdice
 
-A Hardhat-based template for developing Fully Homomorphic Encryption (FHE) enabled Solidity smart contracts using the
-FHEVM protocol by Zama.
+**Liar's Dice where nobody sees the dice, not even us.** Built on Zama's FHEVM for the Zama Developer Program, Season 5 (Confidential Gaming).
 
-## Quick Start
+Two players, five dice each. Take turns bidding "there are at least N dice showing F on the table", or call **Liar!** on the last bid.
+1s are wild unless the bid is on 1s. Whoever is wrong loses a die; lose all five and you lose the game.
 
-For detailed instructions see:
-[FHEVM Hardhat Quick Start Tutorial](https://docs.zama.ai/protocol/solidity-guides/getting-started/quick-start-tutorial)
+## Why it needs encryption
 
-### Prerequisites
+On a public chain, dice are visible to everyone. With commit-reveal, the player who is about to lose can simply refuse to reveal and stall
+the game. Hushdice does neither:
 
-- **Node.js**: Version 20 or higher
-- **npm or yarn/pnpm**: Package manager
+- **The dice are rolled on chain with encrypted randomness** (`FHE.randEuint16`, reduced to 1..6). The contract never holds them in clear.
+  Each die's access list lets only its owner decrypt it, in their own browser (EIP-712 user decryption).
+- **The contract settles every call itself.** On "Liar!", it counts the bid face across *both* encrypted hands (`FHE.eq`, `FHE.or` for wild 1s,
+  `FHE.select`, `FHE.add`) and compares the count with the bid (`FHE.ge`). Only that one bit is made publicly decryptable.
+- **Anyone can settle**: they fetch the verdict's public decryption with its KMS signatures and send it to `settle()`, which checks the
+  signatures on chain (`FHE.checkSignatures`). Nobody has to reveal a hand, so nobody can stall. A player who lets their turn run out
+  (120 s) loses the round, and anyone can claim that.
+- **Every verdict can be checked afterwards.** When a round ends, its dice become publicly decryptable, so anyone can recompute the count.
+  During the round they stay private.
 
-### Installation
+What is public by design: who bid what and when, how many dice each player has left, and each verdict bit.
 
-1. **Install dependencies**
+## Play
+- Web: `web/` (Vite). Connect a wallet on Sepolia, open a table, share its number, both press "Show my dice", bid, call.
+- Practice alone: `bot/bot.mjs` is a house player with its own key. It can decrypt only its own dice, exactly like you, so it can't cheat
+  either. `node bot/bot.mjs --policy-test` shows its decision rule offline.
 
-   ```bash
-   npm install
-   ```
-
-2. **Set up environment variables**
-
-   ```bash
-   npx hardhat vars set MNEMONIC
-
-   # Set your Infura API key for network access
-   npx hardhat vars set INFURA_API_KEY
-
-   # Optional: Set Etherscan API key for contract verification
-   npx hardhat vars set ETHERSCAN_API_KEY
-   ```
-
-3. **Compile and test**
-
-   ```bash
-   npm run compile
-   npm run test
-   ```
-
-4. **Deploy to local network**
-
-   ```bash
-   # Start a local FHEVM-ready node
-   npx hardhat node
-   # Deploy to local network
-   npx hardhat deploy --network localhost
-   ```
-
-5. **Deploy to Sepolia Testnet**
-
-   ```bash
-   # Deploy to Sepolia
-   npx hardhat deploy --network sepolia
-   # Verify contract on Etherscan
-   npx hardhat verify --network sepolia <CONTRACT_ADDRESS>
-   ```
-
-6. **Test on Sepolia Testnet**
-
-   ```bash
-   # Once deployed, you can run a simple test on Sepolia.
-   npx hardhat test --network sepolia
-   ```
-
-## 📁 Project Structure
-
+## Run the tests
 ```
-fhevm-hardhat-template/
-├── contracts/           # Smart contract source files
-│   └── FHECounter.sol   # Example FHE counter contract
-├── deploy/              # Deployment scripts
-├── tasks/               # Hardhat custom tasks
-├── test/                # Test files
-├── hardhat.config.ts    # Hardhat configuration
-└── package.json         # Dependencies and scripts
+npm ci
+npx hardhat test          # 8 tests on the FHEVM mock: roll + access control, verdicts against the real count (wild 1s included),
+                          # a forged verdict proof refused, illegal raises, turn order, timeouts, post-round audit, a whole game
 ```
+Gas on the mock: open a table 67k, join (rolls 10 encrypted dice) 1.26M, bid 35k, Liar! (encrypted count over 10 dice) 0.76M,
+settle (proof check + next roll) 1.46M.
 
-## 📜 Available Scripts
+## Contracts
+- `contracts/HushDice.sol`: tables, encrypted rolls, bids, calls, settlement, timeouts, post-round audit.
+- Sepolia address: (after deploy)
 
-| Script             | Description              |
-| ------------------ | ------------------------ |
-| `npm run compile`  | Compile all contracts    |
-| `npm run test`     | Run all tests            |
-| `npm run coverage` | Generate coverage report |
-| `npm run lint`     | Run linting checks       |
-| `npm run clean`    | Clean build artifacts    |
-
-## 📚 Documentation
-
-- [FHEVM Documentation](https://docs.zama.ai/fhevm)
-- [FHEVM Hardhat Setup Guide](https://docs.zama.ai/protocol/solidity-guides/getting-started/setup)
-- [FHEVM Testing Guide](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat/write_test)
-- [FHEVM Hardhat Plugin](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat)
-
-## 📄 License
-
-This project is licensed under the BSD-3-Clause-Clear License. See the [LICENSE](LICENSE) file for details.
-
-## 🆘 Support
-
-- **GitHub Issues**: [Report bugs or request features](https://github.com/zama-ai/fhevm/issues)
-- **Documentation**: [FHEVM Docs](https://docs.zama.ai)
-- **Community**: [Zama Discord](https://discord.gg/zama)
-
----
-
-**Built with ❤️ by the Zama team**
+## Credits
+Scaffolded from [zama-ai/fhevm-hardhat-template](https://github.com/zama-ai/fhevm-hardhat-template) (BSD-3-Clause-Clear, see LICENSE).
+Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT).
