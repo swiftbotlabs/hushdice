@@ -1,6 +1,6 @@
 import { BrowserProvider, Contract, JsonRpcSigner, getAddress } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
-import { HUSHDICE_ADDRESS, HUSHDICE_ABI } from "./contract";
+import { HUSHDICE_ADDRESS, HUSHDICE_ABI, DEPLOY_BLOCK } from "./contract";
 
 // CC0 sound effects by Kenney (kenney.nl): web/public/sfx, licence files included.
 const sfx = (n: string) => { try { const a = new Audio(`./sfx/${n}.ogg`); a.volume = 0.5; void a.play(); } catch { /* sound is optional */ } };
@@ -51,7 +51,7 @@ async function refresh() {
   $("game").hidden = false;
   $("round").textContent = String(state.round);
   const phaseText = ["waiting for a second player", "", "a call is waiting to be settled", "game over"][state.phase];
-  $("turnText").textContent = state.phase === 1 ? (state.turn === seat ? "your turn" : "their turn") : phaseText;
+  $("turnText").textContent = state.phase === 1 ? (seat < 0 ? `player ${state.turn + 1} to play (you are watching)` : state.turn === seat ? "your turn" : "their turn") : phaseText;
   if (state.phase === 3) $("turnText").textContent = state.winner === seat ? "game over: you won" : seat >= 0 ? "game over: you lost" : "game over";
   $("bidText").textContent = state.bidFace ? `At least ${state.bidQty} × ${state.bidFace}` : "No bid yet";
   const total = state.diceLeft[0] + state.diceLeft[1];
@@ -62,6 +62,9 @@ async function refresh() {
     $("countText").textContent = `(${state.diceLeft[seat]} left)`;
     const other = 1 - seat;
     $("theirs").innerHTML = Array.from({ length: state.diceLeft[other] }, () => '<div class="die hidden">?</div>').join("");
+  } else {
+    $("countText").textContent = "(you are not at this table)";
+    $("theirs").innerHTML = state.diceLeft.map((n: number, i: number) => `<span class="mut">player ${i + 1}: ${n} dice</span>`).join(" · ");
   }
   drawMine();
   const myTurn = state.phase === 1 && state.turn === seat;
@@ -112,14 +115,22 @@ async function settle() {
 }
 
 /** After a round is settled its dice are publicly decryptable: anyone can recompute the count the contract made under encryption. */
+/** Events of one kind for this table, read in block windows from the deploy block (public RPCs cap a log query at ~50k blocks). */
+async function events(filter: any): Promise<any[]> {
+  const head = await c.runner!.provider!.getBlockNumber();
+  const out: any[] = [];
+  for (let from = DEPLOY_BLOCK; from <= head; from += 45000) out.push(...(await c.queryFilter(filter, from, Math.min(head, from + 44999))));
+  return out;
+}
+
 async function audit() {
   if (!fhe) return;
   const round = Number($<HTMLInputElement>("auditRound").value || state.round - 1);
-  const ev = (await c.queryFilter(c.filters.Settled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
-  const bids = (await c.queryFilter(c.filters.Bid(gameId))).filter((e: any) => Number(e.args.round) === round) as any[];
+  const ev = (await events(c.filters.Settled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
+  const bids = (await events(c.filters.Bid(gameId))).filter((e: any) => Number(e.args.round) === round) as any[];
   if (!ev || !bids.length) throw new Error(`round ${round} has no settled call to check`);
   const last = bids[bids.length - 1].args;
-  const rolled = (await c.queryFilter(c.filters.Rolled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
+  const rolled = (await events(c.filters.Rolled(gameId))).find((e: any) => Number(e.args.round) === round) as any;
   const n = [Number(rolled.args.dice0), Number(rolled.args.dice1)];
   const hands: number[][] = [];
   for (const s of [0, 1]) {
