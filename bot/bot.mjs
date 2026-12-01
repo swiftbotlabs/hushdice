@@ -81,13 +81,25 @@ async function myDice(id, round, seat, n) {
 const cache = new Map(); // id:round -> dice
 const finished = new Set(); // tables that are over: never read again
 const firstSeen = new Map(); // open table id -> when the bot first saw it
-const act = async (what, fn) => { log(DRY ? `would ${what}` : what); if (!DRY) await (await fn()).wait(); };
+// Public RPCs can serve a stale getGame() right after the bot's own tx: remember the state it acted on per table and skip the table
+// until that state changes, so it never sends a second move off a stale read (that reverted with NotYourTurn / BadBid).
+const actedOn = new Map(); // table id -> state snapshot the bot last acted on
+const snap = (g) => [g.phase, g.round, g.turn, g.bidQty, g.bidFace, g.diceLeft[0], g.diceLeft[1]].map(String).join(":");
+let current = null; // { id, snap } of the table being handled
+const act = async (what, fn) => {
+  log(DRY ? `would ${what}` : what);
+  if (DRY) return;
+  try { await (await fn()).wait(); if (current) actedOn.set(current.id, current.snap); }
+  catch (e) { log(`${what} reverted (${e.shortMessage || e.message}); will re-read`); }
+};
 async function step() {
   const n = Number(await c.gameCount());
   for (let id = Math.max(1, n - 20); id <= n; id++) {
     if (finished.has(id)) continue;
     const g = await c.getGame(id);
     if (Number(g.phase) === 3) { finished.add(id); continue; }
+    if (actedOn.get(id) === snap(g)) continue;   // stale read of the state we already acted on
+    current = { id, snap: snap(g) };
     const players = g.players.map((a) => a.toLowerCase());
     const phase = Number(g.phase);
     if (phase === 0 && players[0] !== me.toLowerCase() && players[1] === ethers.ZeroAddress) {

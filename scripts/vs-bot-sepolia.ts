@@ -40,15 +40,25 @@ async function main() {
     await sleep(8000);
   }
   const cache = new Map<string, number[]>();
-  for (let turns = 0; turns < 200; turns++) {
+  // Public RPCs can serve a stale getGame() right after our own tx: wait until the state we acted on has changed, and treat a revert
+  // (NotYourTurn / BadBid from a stale read) as "re-read and continue", not as the end of the game.
+  const snap = (g: any) => [g.phase, g.round, g.turn, g.bidQty, g.bidFace, g.diceLeft[0], g.diceLeft[1]].map(String).join(":");
+  let lastActed = ""; let reverts = 0;
+  const act = async (label: string, info: any, send: () => Promise<any>, before: string) => {
+    try { const tx = await send(); await tx.wait(); log(label, { ...info, tx: tx.hash }); lastActed = before; }
+    catch (e: any) { reverts++; log(label + "_reverted", { ...info, error: e?.shortMessage || e?.message }); if (reverts > 12) throw e; await sleep(5000); }
+  };
+  for (let turns = 0; turns < 400; turns++) {
     const g = await c.getGame(id); const phase = Number(g.phase); const round = Number(g.round);
+    if (snap(g) === lastActed) { await sleep(4000); continue; }   // stale read of the state we already acted on
     if (phase === 3) { log("over", { winner: Number(g.winner), diceLeft: g.diceLeft.map(Number) }); return; }
     if (phase === 2) { // a call is open: settle it (the bot may beat us to it, which is fine)
       const vh = await c.getVerdict(id); const r: any = await fhevm.publicDecrypt([vh]);
       try { const tx = await c.connect(a).settle(id, r.abiEncodedClearValues, r.decryptionProof); const rc = await tx.wait();
         const ev = rc.logs.map((l: any) => { try { return c.interface.parseLog(l); } catch { return null; } }).filter((x: any) => x);
         log("settle", { tx: tx.hash, verdict: String(r.clearValues[vh]), events: ev.map((e: any) => e.name + "(" + e.args.map(String).join(",") + ")") });
-      } catch (e: any) { log("settle_skipped", e?.shortMessage || e?.message); }
+        lastActed = snap(g);
+      } catch (e: any) { log("settle_skipped", e?.shortMessage || e?.message); await sleep(4000); }
       continue;
     }
     if (Number(g.turn) !== 0) { await sleep(6000); continue; }
@@ -59,8 +69,8 @@ async function main() {
       cache.set(key, d); log("my_dice", { round, dice: d });
     }
     const mv = decide(cache.get(key)!, Number(g.diceLeft[1]), Number(g.bidQty), Number(g.bidFace));
-    if (mv.call) { const tx = await c.connect(a).callLiar(id); await tx.wait(); log("callLiar", { round, against: `${g.bidQty}x${g.bidFace}`, tx: tx.hash }); }
-    else { const tx = await c.connect(a).bid(id, mv.bid![0], mv.bid![1]); await tx.wait(); log("bid", { round, qty: mv.bid![0], face: mv.bid![1], tx: tx.hash }); }
+    if (mv.call) await act("callLiar", { round, against: `${g.bidQty}x${g.bidFace}` }, () => c.connect(a).callLiar(id), snap(g));
+    else await act("bid", { round, qty: mv.bid![0], face: mv.bid![1] }, () => c.connect(a).bid(id, mv.bid![0], mv.bid![1]), snap(g));
   }
   log("stopped", "turn limit");
 }
