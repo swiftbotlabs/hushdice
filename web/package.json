@@ -1,0 +1,8 @@
+{
+  "name": "hushdice-web",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "tsc --noEmit && vite build", "preview": "vite preview" },
+  "dependencies": { "@zama-fhe/relayer-sdk": "0.4.1", "ethers": "^6.15.0" },
+  "devDependencies": { "typescript": "^5.6.3", "vite": "^5.4.10" }
+}
