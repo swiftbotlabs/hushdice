@@ -1,0 +1,17 @@
+# systemd --user unit for the house bot. BOT_KEY comes from an env file kept outside the repo (chmod 600).
+[Unit]
+Description=Hushdice house bot (Sepolia practice opponent)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/data/zama-s5/hushdice
+EnvironmentFile=/home/agent/agent/secrets/hushdice_bot.env
+Environment=SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
+Environment=HUSHDICE_ADDRESS=0x2f1a9c96dfBc850145f2886A463da99682e24030
+ExecStart=/usr/bin/node bot/bot.mjs
+Restart=on-failure
+RestartSec=20
+MemoryMax=400M
+
+[Install]
+WantedBy=default.target
