@@ -64,8 +64,21 @@ async function main() {
     if (Number(g.turn) !== 0) { await sleep(6000); continue; }
     const key = `${round}`;
     if (!cache.has(key)) {
-      const h = await c.getDice(id, round, 0); const d: number[] = [];
-      for (let i = 0; i < Number(g.diceLeft[0]); i++) d.push(Number(await fhevm.userDecryptEuint(FhevmType.euint8, h[i], addr, a)));
+      // Decrypt from ONE consistent read: re-read getGame + getDice together, skip empty handles, and retry for ~60 s when the relayer
+      // says a handle is not initialised / not authorised yet (a node behind the round change serves the previous round's state).
+      let d: number[] | null = null;
+      for (let tries = 0; tries < 12 && !d; tries++) {
+        try {
+          const g2 = await c.getGame(id);
+          if (Number(g2.round) !== round || Number(g2.phase) !== 1) break;      // the round moved on: decide again from a fresh read
+          const h: string[] = await c.getDice(id, round, 0);
+          const live = h.slice(0, Number(g2.diceLeft[0])).filter((x) => BigInt(x) !== 0n);
+          const out: number[] = [];
+          for (const x of live) out.push(Number(await fhevm.userDecryptEuint(FhevmType.euint8, x, addr, a)));
+          d = out;
+        } catch (e: any) { log("decrypt_retry", { round, try: tries + 1, error: (e?.message || "").slice(0, 120) }); await sleep(5000); }
+      }
+      if (!d) { await sleep(3000); continue; }
       cache.set(key, d); log("my_dice", { round, dice: d });
     }
     const mv = decide(cache.get(key)!, Number(g.diceLeft[1]), Number(g.bidQty), Number(g.bidFace));

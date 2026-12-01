@@ -68,7 +68,7 @@ const me = wallet.address;
 const log = (m) => console.log(new Date().toISOString(), m);
 
 async function myDice(id, round, seat, n) {
-  const handles = (await c.getDice(id, round, seat)).slice(0, n);
+  const handles = (await c.getDice(id, round, seat)).slice(0, n).filter((h) => BigInt(h) !== 0n);
   const kp = fhe.generateKeypair();
   const start = Math.floor(Date.now() / 1000);
   const eip = fhe.createEIP712(kp.publicKey, [HUSHDICE_ADDRESS], start, 1);
@@ -84,13 +84,17 @@ const firstSeen = new Map(); // open table id -> when the bot first saw it
 // Public RPCs can serve a stale getGame() right after the bot's own tx: remember the state it acted on per table and skip the table
 // until that state changes, so it never sends a second move off a stale read (that reverted with NotYourTurn / BadBid).
 const actedOn = new Map(); // table id -> state snapshot the bot last acted on
+const reverts = new Map(); // table id -> reverted moves in a row (5 = leave that table alone)
 const snap = (g) => [g.phase, g.round, g.turn, g.bidQty, g.bidFace, g.diceLeft[0], g.diceLeft[1]].map(String).join(":");
 let current = null; // { id, snap } of the table being handled
 const act = async (what, fn) => {
   log(DRY ? `would ${what}` : what);
   if (DRY) return;
-  try { await (await fn()).wait(); if (current) actedOn.set(current.id, current.snap); }
-  catch (e) { log(`${what} reverted (${e.shortMessage || e.message}); will re-read`); }
+  try { await (await fn()).wait(); if (current) actedOn.set(current.id, current.snap); if (current) reverts.delete(current.id); }
+  catch (e) {
+    log(`${what} reverted (${e.shortMessage || e.message}); will re-read`);
+    if (current) { const n = (reverts.get(current.id) || 0) + 1; reverts.set(current.id, n); if (n >= 5) { finished.add(current.id); log(`giving up on table ${current.id} after ${n} reverts`); } }
+  }
 };
 async function step() {
   const n = Number(await c.gameCount());

@@ -1,4 +1,4 @@
-import { BrowserProvider, Contract, JsonRpcSigner, getAddress } from "ethers";
+import { BrowserProvider, Contract, JsonRpcProvider, JsonRpcSigner, getAddress } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import { HUSHDICE_ADDRESS, HUSHDICE_ABI, DEPLOY_BLOCK } from "./contract";
 
@@ -31,6 +31,20 @@ async function connect() {
   await initSDK();
   fhe = await createInstance({ ...SepoliaConfig, network: eth });
   log("Ready.");
+}
+
+// Read-only: anyone (a judge with no wallet) can watch a table and re-check a finished round's verdict from public data alone.
+const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+async function readOnly() {
+  const p = new JsonRpcProvider(PUBLIC_RPC);
+  c = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI, p);
+  me = ""; signer = null;
+  $("who").textContent = "Watching (no wallet): you can view any table and re-check finished rounds";
+  $<HTMLButtonElement>("watch").disabled = false;
+  log("Loading the FHE toolkit (WASM)…");
+  await initSDK();
+  fhe = await createInstance({ ...SepoliaConfig, network: PUBLIC_RPC });
+  log("Ready (read-only).");
 }
 
 async function send(label: string, p: Promise<any>) {
@@ -149,6 +163,7 @@ function on(id: string, fn: () => Promise<void>) {
   $(id).addEventListener("click", () => fn().then(refresh).catch((e) => log(`Error: ${e?.shortMessage || e?.reason || e?.message || e}`)));
 }
 on("connect", connect);
+on("readonly", readOnly);
 on("create", async () => {
   const r = await send("Open a table", c.create());
   const ev = r.logs.map((l: any) => { try { return c.interface.parseLog(l); } catch { return null; } }).find((x: any) => x?.name === "GameCreated");
