@@ -4,68 +4,108 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hushdice: Liar's Dice on encrypted dice</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%273%27 width=%2726%27 height=%2726%27 rx=%276%27 fill=%27%23f5f0e6%27/%3E%3Ccircle cx=%2710%27 cy=%2710%27 r=%273%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27/%3E%3Ccircle cx=%2722%27 cy=%2722%27 r=%273%27/%3E%3C/svg%3E">
-<style>
-:root{--bg:#10141f;--panel:#1a2030;--ink:#eef1f7;--mut:#9aa4b8;--acc:#f5c451;--ok:#5fd39a;--no:#ff7a7a;--line:#2a3248}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:760px;margin:0 auto;padding:20px 16px 60px}
-h1{font-size:30px;margin:8px 0 2px}h2{font-size:18px;margin:0 0 10px}.mut{color:var(--mut)}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:14px}
-button{font:inherit;border:0;border-radius:12px;padding:12px 16px;background:var(--acc);color:#1b1b1b;font-weight:700;cursor:pointer}
-button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}button:disabled{opacity:.45;cursor:default}
-input,select{font:inherit;background:#0c1018;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1 1 140px}
-.dice{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
-.die{width:58px;height:58px;border-radius:14px;background:#f4f1ea;position:relative;box-shadow:0 3px 0 #c9c2b4}
-.pip{position:absolute;width:11px;height:11px;border-radius:50%;background:#1b1b1b}
-.die.rolled{animation:pop .35s ease-out}@keyframes pop{0%{transform:scale(.6) rotate(-20deg)}100%{transform:none}}
-.die.hidden{background:#2a3248;color:#7d879c;font:800 22px/58px system-ui;text-align:center;box-shadow:none}
-.bid{font-size:26px;font-weight:800}.ok{color:var(--ok)}.no{color:var(--no)}
-#log{font:13px/1.6 ui-monospace,monospace;color:var(--mut);max-height:220px;overflow:auto;white-space:pre-wrap}
-</style>
+<meta name="description" content="Liar's Dice for 2 to 4 players where nobody sees the dice, not even us. Dice rolled on chain with encrypted randomness; the contract settles every call itself.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%273%27 width=%2726%27 height=%2726%27 rx=%276%27 fill=%27%23efe4cc%27/%3E%3Ccircle cx=%2710%27 cy=%2710%27 r=%273%27 fill=%27%2322160f%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2322160f%27/%3E%3Ccircle cx=%2722%27 cy=%2722%27 r=%273%27 fill=%27%2322160f%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin="anonymous">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">
+<link rel="stylesheet" crossorigin="anonymous" href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
 <main>
-  <h1>Hushdice</h1>
-  <div class="mut">Liar's Dice where nobody sees the dice, not even us. Your dice are rolled on chain with encrypted randomness and only
-  your wallet can read them. When someone calls "liar", the contract counts the dice under encryption and publishes one bit: was the bid
-  right? Nobody has to reveal a hand, so nobody can stall. Sepolia testnet.</div>
+  <header>
+    <h1>Hushdice</h1>
+    <p class="lede">Liar's Dice for 2 to 4 players where nobody sees the dice, not even us. Your dice are rolled on chain with
+      encrypted randomness and only you can read them. When someone calls liar, the contract counts every die on the table while it
+      stays encrypted and reveals one thing: was the bid right. Nobody has to show a hand, so nobody can stall.</p>
+  </header>
 
-  <section class="panel" id="connectPanel">
-    <div class="row"><button id="connect">Connect wallet</button><button id="readonly" class="ghost">Watch without a wallet</button><span id="who" class="mut"></span></div>
+  <div class="table" id="table" hidden>
+    <div class="tabletop"><span class="tableno" id="tableNo"></span><button class="quiet tiny" id="share">Copy invite link</button></div>
+    <div class="others" id="others"></div>
+    <div class="centre">
+      <div class="bidline" id="bidline">No bid yet</div>
+      <div class="status"><span id="status"></span> <span class="clock" id="clock"></span></div>
+    </div>
+    <div class="dice mine" id="diceMe"></div>
+    <div class="me"><span class="name" id="nameMe">You</span> <span class="count" id="countMe"></span></div>
+    <div class="controls" id="controls" hidden>
+      <div class="faces" id="faces" role="radiogroup" aria-label="Face to bid on"></div>
+      <div class="qty"><button class="quiet" id="qMinus" aria-label="One fewer">−</button><output id="qty" aria-live="polite">1</output><button class="quiet" id="qPlus" aria-label="One more">+</button></div>
+      <div class="moves"><button id="bid">Bid</button><button class="wax" id="liar">Liar!</button></div>
+    </div>
+    <div class="actions" id="aux">
+      <button class="quiet" id="startNow" hidden>Start with the players seated</button>
+      <button id="joinBtn" hidden>Take a seat</button>
+      <button class="quiet" id="settle" hidden>Reveal the verdict</button>
+      <button class="quiet" id="timeout" hidden>Claim the timeout</button>
+    </div>
+  </div>
+
+  <div class="showdown" id="showdown" hidden>
+    <h3 id="sdTitle"></h3>
+    <div class="mut small" id="sdBid"></div>
+    <div id="sdHands"></div>
+    <div class="verdict" id="sdVerdict"></div>
+    <div class="proof" id="sdProof"></div>
+  </div>
+
+  <section class="block" id="historyBlock" hidden>
+    <h2>Bids this round</h2>
+    <ol class="history" id="history"></ol>
   </section>
 
-  <section class="panel">
-    <h2>Table</h2>
-    <div class="row">
-      <button id="create" disabled>Open a new table</button>
-      <div><label class="mut" for="gid">Table number</label><input id="gid" inputmode="numeric" placeholder="e.g. 3"></div>
-      <button id="join" class="ghost" disabled>Join</button><button id="watch" class="ghost" disabled>Watch</button>
+  <section class="setup" id="setup">
+    <div class="who" id="who">Not playing yet. Watching needs nothing; playing needs a little Sepolia ETH.</div>
+    <div class="actions">
+      <button id="useKey">Play with a game key</button>
+      <button id="useWallet" class="quiet">Use my browser wallet</button>
+    </div>
+    <div class="keybox" id="keybox" hidden>
+      <p>Your game key lives in this browser and signs every move, so there are no wallet pop-ups during play. It is a Sepolia
+        test key: fund it with a little test ETH and nothing else.</p>
+      <div class="addr"><code id="keyAddr"></code><button class="quiet tiny" id="copyKey">Copy</button></div>
+      <div class="mut small">Balance: <span id="keyBal">…</span> SepoliaETH · 0.02 is enough for several games.</div>
+      <div class="actions"><button class="quiet" id="fundKey">Send 0.02 from my wallet</button></div>
+    </div>
+    <button class="quiet" id="newTableBtn" hidden>Open a new table</button>
+    <div class="newtable" id="newtable" hidden>
+      <h2>Open a table</h2>
+      <div class="seatpick" role="radiogroup" aria-label="Players">
+        <button class="pill" data-seats="2" aria-checked="true" role="radio">2 players</button>
+        <button class="pill" data-seats="3" aria-checked="false" role="radio">3 players</button>
+        <button class="pill" data-seats="4" aria-checked="false" role="radio">4 players</button>
+      </div>
+      <p class="mut small">Empty seats are taken by the house after about 30 seconds unless friends join first. Each house seat is a
+        separate player with its own key: it can read only its own dice, like you.</p>
+      <button id="create">Open the table</button>
     </div>
   </section>
 
-  <section class="panel" id="game" hidden>
-    <div class="row"><div><div class="mut">Round <span id="round"></span> · <span id="turnText"></span></div>
-      <div class="bid" id="bidText">No bid yet</div></div><div class="mut" id="clock"></div></div>
-    <h2 style="margin-top:14px">Your dice <span class="mut" id="countText"></span></h2>
-    <div class="dice" id="mine"></div>
-    <button id="reveal" class="ghost" disabled>Show my dice (sign once to decrypt)</button>
-    <h2 style="margin-top:14px">Opponent</h2>
-    <div class="dice" id="theirs"></div>
-    <div class="row" style="margin-top:14px">
-      <div><label class="mut" for="qty">At least</label><select id="qty"></select></div>
-      <div><label class="mut" for="face">dice showing</label><select id="face"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option></select></div>
-      <button id="bid" disabled>Bid</button><button id="liar" class="ghost" disabled>Liar!</button>
-    </div>
-    <div class="row" style="margin-top:10px"><button id="settle" class="ghost" disabled>Settle the call</button><button id="timeout" class="ghost" disabled>Claim timeout</button></div>
-    <p id="verdict"></p>
-    <div class="row" style="margin-top:6px"><div><label class="mut" for="auditRound">Check a finished round</label><input id="auditRound" inputmode="numeric" placeholder="round number"></div><button id="audit" class="ghost" disabled>Recompute its verdict</button></div>
-    <div id="auditOut" class="mut"></div>
+  <section class="block">
+    <h2>Tables</h2>
+    <div class="lobby" id="lobby"><div class="mut small">Reading tables from Sepolia…</div></div>
+    <div class="join"><input id="gid" inputmode="numeric" placeholder="Table number" aria-label="Table number"><button class="quiet" id="go">Open table</button></div>
   </section>
 
-  <section class="panel"><h2>What happened</h2><div id="log"></div></section>
-  <p class="mut">1s are wild unless the bid is on 1s. A bid on 1s counts double. 120 s per turn; a player who lets it run out loses the round.
-  After a round is settled its dice can be decrypted by anyone, so every verdict can be checked.</p>
+  <section class="block">
+    <h2>How a call is settled without showing anyone's dice</h2>
+    <ol class="steps">
+      <li><b>Encrypted roll.</b> The contract rolls every die with the protocol's encrypted randomness. Each die's access list names only its owner, who decrypts it in their own browser.</li>
+      <li><b>Bluff in the open.</b> Bids are public; dice are not. A raise must beat the last bid. 1s are wild, and a bid on 1s counts double.</li>
+      <li><b>Count under encryption.</b> On liar, the contract compares every die on the table with the bid face and adds them up while they stay encrypted, then tests the total against the bid.</li>
+      <li><b>One bit, signed.</b> Only that yes-or-no result is opened. The decryption network signs it and the contract checks the signatures before it takes a die. Anyone can send it, so a losing player can't stall.</li>
+      <li><b>Audit after the round.</b> Once a round ends its dice become public, and this page recounts them so you can see the verdict matched.</li>
+    </ol>
+  </section>
+
+  <details><summary>Activity</summary><div id="log"></div></details>
+
+  <footer>
+    <p>Sepolia testnet. Contract <a id="contractLink" target="_blank" rel="noopener">on Etherscan</a>. Built on the Zama Protocol (FHEVM).
+      Sounds by Kenney, CC0.</p>
+    <p>This project is not audited, endorsed or operated by Zama. Use at your own risk.</p>
+  </footer>
 </main>
 <script type="module" src="./src/main.ts"></script>
 </body>
