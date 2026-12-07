@@ -1,6 +1,6 @@
 // Plays Hushdice through the real web page in headless Chrome, as a player with a game key, and records the screen.
 // It clicks the same buttons a person would: open a table, wait for the house, look at the dice, raise or call, watch the showdown.
-// Usage: GAME_KEY=0x... [URL=http://127.0.0.1:8896/] [SEATS=3] [TABLE=<id to resume>] [OUT=/data/zama-s5/film/raw] node scripts/play-web.cjs
+// Usage: GAME_KEY=0x... [URL=http://127.0.0.1:8896/] [SEATS=3] [STAKE=100|250] [TABLE=<id to resume>] [OUT=/data/zama-s5/film/raw] node scripts/play-web.cjs
 // The key must be a funded SEPOLIA TEST key. Writes OUT/play.log, OUT/shot-*.png and OUT/frames (screen recording, see frames-to-mp4.sh).
 const PW = process.env.PLAYWRIGHT || "/data/motion/node_modules/playwright";
 const { chromium } = require(PW);
@@ -39,7 +39,8 @@ let shotN = 0;
   await pg.waitForTimeout(5000);
   await shot("start");
   if (!process.env.TABLE) {
-    await pg.click(`.pill[data-seats="${SEATS}"]`);
+    await pg.click(`.pill.seats[data-seats="${SEATS}"]`);
+    if (process.env.STAKE) await pg.click(`.pill.stake[data-stake="${process.env.STAKE}"]`);
     await pg.click("#create");
     await pg.waitForSelector("#table:not([hidden])", { timeout: 120000 });
     log(`table opened: ${await text("#tableNo")}`);
