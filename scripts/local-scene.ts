@@ -6,7 +6,7 @@ async function main() {
   const s = await ethers.getSigners();
   const c: any = await ethers.getContractAt("HushDice", d.address);
   // table A: 3 players in play, two bids made
-  await (await c.connect(s[0]).create(3)).wait();
+  await (await c.connect(s[0]).create(3, 0)).wait();
   let id = await c.gameCount();
   await (await c.connect(s[1]).join(id)).wait(); await (await c.connect(s[2]).join(id)).wait();
   // one round settled so there is a showdown to show
@@ -17,7 +17,7 @@ async function main() {
   const g = await c.getGame(id); const t = Number(g.turn);
   await (await c.connect(s[t]).bid(id, 3, 4)).wait();
   // table B: 4 seats, 2 seated, open
-  await (await c.connect(s[3]).create(4)).wait(); id = await c.gameCount();
+  await (await c.connect(s[3]).create(4, 0)).wait(); id = await c.gameCount();
   await (await c.connect(s[4]).join(id)).wait();
   console.log(JSON.stringify({ address: d.address, tables: Number(id) }));
 }

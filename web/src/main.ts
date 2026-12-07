@@ -1,6 +1,6 @@
-import { BrowserProvider, Contract, FallbackProvider, JsonRpcProvider, Network, Wallet, getAddress, formatEther, parseEther, zeroPadValue, toBeHex, Interface, type Signer, type Log } from "ethers";
+import { BrowserProvider, NonceManager, Contract, FallbackProvider, JsonRpcProvider, Network, Wallet, getAddress, formatEther, parseEther, zeroPadValue, toBeHex, Interface, type Signer, type Log } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
-import { HUSHDICE_ADDRESS, HUSHDICE_ABI, DEPLOY_BLOCK, HOUSE } from "./contract";
+import { HUSHDICE_ADDRESS, HUSHDICE_ABI, HUSHCHIPS_ABI, DEPLOY_BLOCK, HOUSE } from "./contract";
 
 // ---------------------------------------------------------------------------------------------------------------- basics
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -59,6 +59,9 @@ let myDice: { key: string; dice: number[] } | null = null;
 let chosenFace = 6;
 let chosenQty = 1;
 let seatsChoice = 2;
+let stakeChoice = 0;
+let stakeInfo: { id: string; stake: number; pot: string } | null = null;
+let potClear: { id: string; v: number } | null = null;
 let busy = false;
 let wantNewTable = false;
 let lastRoundSeen = "";
@@ -103,7 +106,8 @@ function gameKey(): Wallet {
 }
 async function useKey() {
   const w = gameKey();
-  signer = w; me = w.address; mode = "key"; cw = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI as any, w);
+  // NonceManager counts nonces locally: back-to-back moves never reuse a nonce from a lagging or cached RPC read
+  signer = new NonceManager(w); me = w.address; mode = "key"; cw = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI as any, signer);
   $("keybox").hidden = false; $("keyAddr").textContent = me;
   $("who").textContent = `Playing with game key ${short(me)}. Moves are signed here, no pop-ups.`;
   await showBalance(); warmFhe(); render();
@@ -148,7 +152,51 @@ async function send(label: string, fn: () => Promise<any>) {
     log(`${label}: confirmed in block ${r.blockNumber}`);
     await showBalance().catch(() => {});
     return r;
+  } catch (e) {
+    if (signer instanceof NonceManager) signer.reset(); // re-read the nonce after any failed send
+    throw e;
   } finally { busy = false; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- chips
+let chipsAddr = "";
+const chipsR = async () => { chipsAddr ||= await cr.chips(); return new Contract(chipsAddr, HUSHCHIPS_ABI as any, reader); };
+const chipsW = async () => { await chipsR(); return new Contract(chipsAddr, HUSHCHIPS_ABI as any, signer!); };
+/** Decrypt an encrypted value this player is allowed to read (own chip balance, a table's pot). Game keys sign silently. */
+async function decryptMine(handle: string, contract: string): Promise<number> {
+  if (!signer || BigInt(handle) === 0n) return 0;
+  const f = await fhe();
+  const kp = f.generateKeypair();
+  const start = Math.floor(Date.now() / 1000);
+  const eip = f.createEIP712(kp.publicKey, [contract], start, 1);
+  const sig = await signer.signTypedData(eip.domain as any, { UserDecryptRequestVerification: [...eip.types.UserDecryptRequestVerification] }, eip.message as any);
+  for (let i = 0; ; i++) {
+    try {
+      const res = await f.userDecrypt([{ handle, contractAddress: contract }], kp.privateKey, kp.publicKey, sig.replace("0x", ""), [contract], me, start, 1);
+      return Number((res as Record<string, unknown>)[handle]);
+    } catch (e) { if (i >= 4) throw e; await sleep(2500); }
+  }
+}
+async function showChips() {
+  const ch = await chipsR();
+  const h: string = await ch.confidentialBalanceOf(me);
+  $("chipBal").textContent = BigInt(h) === 0n ? "0" : String(await decryptMine(h, chipsAddr));
+}
+async function claimChips() {
+  const ch = await chipsW();
+  await send("Get 1,000 free chips", () => ch.claim());
+  toast("1,000 chips added. Only you can see your balance.");
+  showChips().catch((e) => log(`Chips: ${errText(e)}`));
+}
+/** A staked table pulls the stake with an encrypted transfer: the table contract must be an operator of your chips once. */
+async function readyForStake(stake: number) {
+  if (!stake) return;
+  const ch = await chipsR();
+  if (Number(await ch.lastClaim(me)) === 0) await claimChips();
+  if (!(await ch.isOperator(me, HUSHDICE_ADDRESS))) {
+    const w = await chipsW();
+    await send("Let tables collect stakes", () => w.setOperator(HUSHDICE_ADDRESS, Math.floor(Date.now() / 1000) + 90 * 86400));
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- moves
@@ -157,9 +205,11 @@ const minQty = (f: number) => { if (!g || !g.bidFace) return 1; let q = 1; while
 const inPlay = () => (g ? g.diceLeft.slice(0, g.seats).reduce((a, b) => a + b, 0) : 0);
 
 async function create() {
-  const r = await send("Open a table", () => cw!.create(seatsChoice));
+  await readyForStake(stakeChoice);
+  const r = await send("Open a table", () => cw!.create(seatsChoice, stakeChoice));
   const ev = r.logs.map((l: any) => { try { return iface.parseLog(l); } catch { return null; } }).find((x: any) => x?.name === "GameCreated");
   await openTable(BigInt(ev.args.id));
+  lobby().catch(() => {});
   toast(`Table ${gameId} is open. Share the invite link, or the house sits down in about 30 seconds.`);
 }
 async function revealMine() {
@@ -251,11 +301,18 @@ async function showdown(force = false) {
 function render(rolled = false) {
   $("useKey").textContent = mode === "key" ? "Playing with a game key" : "Play with a game key";
   const viewing = !!g;
+  $("chipsRow").hidden = mode === "none";
   $("newtable").hidden = mode === "none" || (viewing && !wantNewTable);
   $("newTableBtn").hidden = mode === "none" || !viewing || wantNewTable;
   if (!g) { $("table").hidden = true; return; }
   $("table").hidden = false;
   $("tableNo").textContent = `Table ${gameId} · ${g.joined}/${g.seats} seated`;
+  const st = stakeInfo && stakeInfo.id === String(gameId) ? stakeInfo : null;
+  $("stakeLine").hidden = !st || !st.stake;
+  if (st && st.stake) {
+    const potTxt = potClear && potClear.id === String(gameId) ? `${potClear.v} chips in the pot` : seat >= 0 && g.phase > 0 ? "the pot is encrypted; players can read it" : "the pot is encrypted";
+    $("stakeLine").textContent = `Stake ${st.stake} chips a seat · ${potTxt}${g.phase === 3 ? " · paid out to the winner" : ""}`;
+  }
   seat = g.players.slice(0, g.seats).findIndex((a) => me && a.toLowerCase() === me.toLowerCase());
   const others = Array.from({ length: g.seats }, (_, i) => i).filter((i) => i !== seat);
   $("others").innerHTML = others.map((i) => {
@@ -325,6 +382,10 @@ async function refresh() {
     if (prev && prev.round !== g.round) toast(`Round ${g.round}: fresh dice for everyone.`);
     if (prev && prev.phase !== 2 && g.phase === 2) sfx("star");
   }
+  if (!stakeInfo || stakeInfo.id !== String(gameId)) { const [stake, pot] = await cr.getStake(gameId); stakeInfo = { id: String(gameId), stake: Number(stake), pot }; }
+  else if (g.phase > 0 && BigInt(stakeInfo.pot) === 0n) { const [, pot] = await cr.getStake(gameId); stakeInfo.pot = pot; }
+  if (stakeInfo.stake && seat >= 0 && mode === "key" && BigInt(stakeInfo.pot) !== 0n && potClear?.id !== String(gameId))
+    potClear = { id: String(gameId), v: await decryptMine(stakeInfo.pot, HUSHDICE_ADDRESS).catch(() => NaN) };
   render();
   await history();
   if (g.round > 1 || g.phase === 3) await showdown();
@@ -347,10 +408,10 @@ async function lobby() {
   const n = Number(await cr.gameCount());
   if (!n) { $("lobby").innerHTML = '<div class="mut small">No tables yet. Open the first one.</div>'; return; }
   const ids = Array.from({ length: Math.min(n, 8) }, (_, i) => BigInt(n - i));
-  const rows = await Promise.all(ids.map(async (id) => ({ id, t: await readGame(id) })));
-  $("lobby").innerHTML = rows.map(({ id, t }) => {
+  const rows = await Promise.all(ids.map(async (id) => ({ id, t: await readGame(id), stake: Number((await cr.getStake(id))[0]) })));
+  $("lobby").innerHTML = rows.map(({ id, t, stake }) => {
     const status = t.phase === 0 ? `${t.joined}/${t.seats} seated, open` : t.phase === 3 ? `game over after ${t.round} rounds` : `round ${t.round}, ${t.diceLeft.slice(0, t.seats).filter((x) => x).length} players in`;
-    return `<div class="row"><div><b>Table ${id}</b> <span class="mut small">${t.seats} players · ${status}</span></div><button class="quiet" data-open="${id}">${t.phase === 0 ? "Open" : t.phase === 3 ? "Replay" : "Watch"}</button></div>`;
+    return `<div class="row"><div><b>Table ${id}</b> <span class="mut small">${t.seats} players${stake ? ` · ${stake} chips` : ""} · ${status}</span></div><button class="quiet" data-open="${id}">${t.phase === 0 ? "Open" : t.phase === 3 ? "Replay" : "Watch"}</button></div>`;
   }).join("");
 }
 
@@ -360,12 +421,14 @@ function on(id: string, fn: () => Promise<void> | void) {
 }
 on("useKey", useKey);
 on("useWallet", useWallet);
+on("showChips", showChips);
+on("claimChips", claimChips);
 on("fundKey", fundKey);
 on("copyKey", async () => { await navigator.clipboard.writeText(me); toast("Address copied. Send it some Sepolia ETH from a faucet or your wallet."); });
 on("create", async () => { wantNewTable = false; await create(); });
 on("newTableBtn", () => { wantNewTable = true; render(); });
 on("share", async () => { await navigator.clipboard.writeText(location.href); toast("Invite link copied."); });
-on("joinBtn", async () => { await send("Take a seat", () => cw!.join(gameId)); });
+on("joinBtn", async () => { await readyForStake(stakeInfo?.stake || 0); await send("Take a seat", () => cw!.join(gameId)); });
 on("startNow", async () => { await send("Start", () => cw!.start(gameId)); });
 on("settle", settle);
 on("timeout", async () => { await send("Claim the timeout", () => cw!.claimTimeout(gameId)); });
@@ -376,9 +439,13 @@ $("diceMe").addEventListener("click", () => { revealMine().catch((e) => toast(er
 $("qMinus").addEventListener("click", () => { chosenQty--; render(); });
 $("qPlus").addEventListener("click", () => { chosenQty++; render(); });
 $("faces").addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-face]"); if (b && !b.disabled) { chosenFace = Number(b.dataset.face); chosenQty = Math.max(chosenQty, minQty(chosenFace)); render(); } });
-document.querySelectorAll<HTMLButtonElement>(".pill").forEach((b) => b.addEventListener("click", () => {
+document.querySelectorAll<HTMLButtonElement>(".pill.seats").forEach((b) => b.addEventListener("click", () => {
   seatsChoice = Number(b.dataset.seats);
-  document.querySelectorAll(".pill").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+  document.querySelectorAll(".pill.seats").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+}));
+document.querySelectorAll<HTMLButtonElement>(".pill.stake").forEach((b) => b.addEventListener("click", () => {
+  stakeChoice = Number(b.dataset.stake);
+  document.querySelectorAll(".pill.stake").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
 }));
 $("lobby").addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-open]"); if (b) openTable(BigInt(b.dataset.open!)).catch((x) => toast(errText(x))); });
 $<HTMLAnchorElement>("contractLink").href = `${ETHERSCAN}/address/${HUSHDICE_ADDRESS}`;

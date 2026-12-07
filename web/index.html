@@ -22,6 +22,7 @@
 
   <div class="table" id="table" hidden>
     <div class="tabletop"><span class="tableno" id="tableNo"></span><button class="quiet tiny" id="share">Copy invite link</button></div>
+    <div class="stakeline mut small" id="stakeLine" hidden></div>
     <div class="others" id="others"></div>
     <div class="centre">
       <div class="bidline" id="bidline">No bid yet</div>
@@ -68,16 +69,27 @@
       <div class="mut small">Balance: <span id="keyBal">…</span> SepoliaETH · 0.02 is enough for several games.</div>
       <div class="actions"><button class="quiet" id="fundKey">Send 0.02 from my wallet</button></div>
     </div>
+    <div class="chips" id="chipsRow" hidden>
+      <span>Chips: <b id="chipBal">hidden</b></span>
+      <button class="quiet tiny" id="showChips">Show my chips</button>
+      <button class="quiet tiny" id="claimChips">Get 1,000 free chips</button>
+    </div>
     <button class="quiet" id="newTableBtn" hidden>Open a new table</button>
     <div class="newtable" id="newtable" hidden>
       <h2>Open a table</h2>
       <div class="seatpick" role="radiogroup" aria-label="Players">
-        <button class="pill" data-seats="2" aria-checked="true" role="radio">2 players</button>
-        <button class="pill" data-seats="3" aria-checked="false" role="radio">3 players</button>
-        <button class="pill" data-seats="4" aria-checked="false" role="radio">4 players</button>
+        <button class="pill seats" data-seats="2" aria-checked="true" role="radio">2 players</button>
+        <button class="pill seats" data-seats="3" aria-checked="false" role="radio">3 players</button>
+        <button class="pill seats" data-seats="4" aria-checked="false" role="radio">4 players</button>
+      </div>
+      <div class="seatpick" role="radiogroup" aria-label="Stake">
+        <button class="pill stake" data-stake="0" aria-checked="true" role="radio">Free</button>
+        <button class="pill stake" data-stake="100" aria-checked="false" role="radio">100 chips</button>
+        <button class="pill stake" data-stake="250" aria-checked="false" role="radio">250 chips</button>
       </div>
       <p class="mut small">Empty seats are taken by the house after about 30 seconds unless friends join first. Each house seat is a
-        separate player with its own key: it can read only its own dice, like you.</p>
+        separate player with its own key: it can read only its own dice, like you. On a staked table the winner takes the pot; chip
+        balances and stakes move as encrypted transfers, so nobody sees how many chips anyone holds.</p>
       <button id="create">Open the table</button>
     </div>
   </section>

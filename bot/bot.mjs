@@ -24,7 +24,9 @@ const ABI = [
   "function getGame(uint256 id) view returns (address[4] players, uint8[4] diceLeft, uint8 seats, uint8 joined, uint8 phase, uint8 turn, uint8 bidQty, uint8 bidFace, uint8 bidder, uint32 round, uint64 deadline, uint8 winner)",
   "function getDice(uint256 id, uint32 round, uint8 seat) view returns (bytes32[5])",
   "function getVerdict(uint256 id) view returns (bytes32)",
+  "function chips() view returns (address)",
 ];
+const CHIPS_ABI = ["function claim()", "function lastClaim(address) view returns (uint64)", "function isOperator(address holder, address spender) view returns (bool)", "function setOperator(address operator, uint48 until)"];
 
 const value = (q, f) => (f === 1 ? q * 14 + 7 : q * 7 + f);
 export function decide(myDice, oppCount, bidQty, bidFace, rnd = Math.random) {
@@ -131,7 +133,20 @@ const act = async (what, fn) => {
     if (current) { const n = (reverts.get(current.id) || 0) + 1; reverts.set(current.id, n); if (n >= 5) { finished.add(current.id); log(`giving up on table ${current.id} after ${n} reverts`); } }
   }
 };
+// Staked tables: the house claims its free daily chips and lets the table contract pull stakes (ERC-7984 operator).
+let chipsCheckedAt = 0;
+async function chipsReady() {
+  if (DRY || Date.now() - chipsCheckedAt < 6 * 3600 * 1000) return;
+  chipsCheckedAt = Date.now();
+  const ch = new ethers.Contract(await c.chips(), CHIPS_ABI, wallet);
+  const last = Number(await ch.lastClaim(me));
+  if (Date.now() / 1000 > last + 86400) { await (await ch.claim()).wait(); log("claimed the daily chips"); }
+  if (!(await ch.isOperator(me, HUSHDICE_ADDRESS))) {
+    await (await ch.setOperator(HUSHDICE_ADDRESS, Math.floor(Date.now() / 1000) + 90 * 86400)).wait(); log("table contract set as chips operator");
+  }
+}
 async function step() {
+  await chipsReady().catch((e) => log(`chips: ${errText(e)}`));
   const n = Number(await c.gameCount());
   for (let id = Math.max(1, n - 20); id <= n; id++) {
     if (finished.has(id)) continue;
@@ -171,6 +186,7 @@ async function step() {
     else await act(`bid ${id} ${d.bid}`, () => c.bid(id, d.bid[0], d.bid[1]));
   }
 }
+await chipsReady().catch((e) => log(`chips setup: ${errText(e)}`));
 log(`house seat ${BOT_INDEX} ${me} on ${HUSHDICE_ADDRESS}${DRY ? " (dry run: sends nothing)" : ""}`);
 if (DRY) {
   // probe the read paths the live bot needs: the table list, and a public decryption of a finished call (game 1, round 1)

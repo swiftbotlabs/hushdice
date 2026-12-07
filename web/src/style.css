@@ -99,3 +99,6 @@ footer{margin-top:40px;font-size:14px;color:var(--mut)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--bone);color:var(--pip);padding:10px 16px;border-radius:12px;font-size:15px;max-width:calc(100% - 32px);box-shadow:0 8px 24px rgba(0,0,0,.4)}
 @media (max-width:420px){h1{font-size:40px}.die{width:44px;height:44px}.bidline{font-size:26px}}
 @media (prefers-reduced-motion:reduce){.die.roll{animation:none}}
+.chips{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px;font-size:15px}
+.chips[hidden],.stakeline[hidden]{display:none}
+.stakeline{text-align:center;padding:4px 6px 0}
