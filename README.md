@@ -3,7 +3,7 @@
 **Liar's Dice for 2 to 4 players where nobody sees the dice, not even us.** Built on the Zama Protocol (FHEVM), live on Sepolia.
 
 - Play: **https://apps.swiftbotlab.workers.dev/hushdice/** (watch any table with no wallet; play with a game key or a browser wallet)
-- Contract (Sepolia): [`__HUSHDICE_ADDRESS__`](https://sepolia.etherscan.io/address/__HUSHDICE_ADDRESS__), source verified on [Sourcify](https://repo.sourcify.dev/11155111/__HUSHDICE_ADDRESS__)
+- Contracts (Sepolia): HushDice [`__HUSHDICE_ADDRESS__`](https://sepolia.etherscan.io/address/__HUSHDICE_ADDRESS__), HushChips [`__HUSHCHIPS_ADDRESS__`](https://sepolia.etherscan.io/address/__HUSHCHIPS_ADDRESS__) (sources on [Sourcify](https://repo.sourcify.dev/11155111/__HUSHDICE_ADDRESS__))
 - Video pitch: __VIDEO_URL__
 
 > This project is not audited, endorsed or operated by Zama. Use at your own risk.
@@ -30,6 +30,11 @@ Hushdice removes both problems with fully homomorphic encryption:
 - **Anyone can finish the call.** They fetch the bit's public decryption with the decryption network's signatures and send it to
   `settle()`, which checks the signatures on chain (`FHE.checkSignatures`). Nobody has to reveal a hand, so nobody can stall. A player
   who lets their turn run out (120 s) loses the round, and anyone can claim that.
+- **Stakes stay private too.** Tables can be played for HushChips, an ERC-7984 confidential token with a free daily faucet. Balances
+  and transfers are encrypted, so nobody at the table knows how deep anyone's pockets are. When a staked game starts the contract pulls
+  each seat's stake with an encrypted transfer. A confidential transfer that the balance can't cover moves 0 instead of reverting, so
+  whether a seat really paid is itself encrypted. At the end the winner takes the encrypted pot if they paid in full; if they didn't,
+  every seat gets back exactly what it put in. A short seat can never profit, and nobody learns who was short.
 - **Every verdict can be checked afterwards.** When a round ends, its dice become publicly decryptable. The page decrypts every hand,
   recounts the bid and shows whether the contract's verdict matches. During the round, the dice stay private.
 
@@ -59,7 +64,10 @@ sequenceDiagram
 | Everyone's dice | anyone (`makePubliclyDecryptable`) | after the round ends, for audit |
 | The call's result (bid right or wrong) | anyone | once the call is made |
 | The running count of a call | nobody, ever | computed and compared under encryption |
-| Bids, turns, dice left per player, timeouts, winners | anyone | always (public by design) |
+| Your chip balance | you only (ERC-7984) | always |
+| The pot of a staked table | the seated players | from the start of the game |
+| Whether a seat covered its stake | nobody (encrypted bit, used only inside the payout) | never |
+| Stake per seat, bids, turns, dice left per player, timeouts, winners | anyone | always (public by design) |
 
 The house seats are ordinary players. Each one is a separate process with its own key and reads only its own dice through the same
 user decryption as you, so the house can't see your hand either.
@@ -75,8 +83,10 @@ user decryption as you, so the house can't see your hand either.
 
 ## Contracts
 
-`contracts/HushDice.sol`: tables for 2 to 4 players, encrypted rolls, bids with the standard raise rule (wild 1s, bids on 1s count double),
-calls counted under encryption, settlement by KMS-signed public decryption, turn timeouts, post-round audit, and a public wins count.
+- `contracts/HushDice.sol`: tables for 2 to 4 players, encrypted rolls, bids with the standard raise rule (wild 1s, bids on 1s count
+  double), calls counted under encryption, settlement by KMS-signed public decryption, turn timeouts, post-round audit, optional stakes
+  with an encrypted pot, and a public wins count.
+- `contracts/HushChips.sol`: the chips, an ERC-7984 token (OpenZeppelin Confidential Contracts) with a free claim of 1,000 a day.
 
 Gas on the FHEVM mock (`npx hardhat test`):
 
@@ -87,19 +97,23 @@ Gas on the FHEVM mock (`npx hardhat test`):
 | bid | 37k | 38k |
 | Liar! (encrypted count over every die) | 0.76M | 1.37M |
 | settle (signature check, next roll) | 1.46M | 2.90M |
+| staked start (4 encrypted stake transfers + 20 dice) | | 3.78M |
+| final settle of a staked game (pays the encrypted pot) | | 1.38M |
 
 HCU budget at four players stays inside the protocol's per-transaction limits (20M total, 5M depth): a roll costs about 0.7M HCU per die,
-independent per die; a call about 0.28M per die, with only the running sum in sequence (depth about 1.9M at 20 dice).
+independent per die; a call about 0.28M per die, with only the running sum in sequence (depth about 1.9M at 20 dice). The FHEVM mock
+enforces the same limits (checked with a probe that fits at 30 encrypted `rem` ops and reverts at 40), and the test suite runs a
+staked four-player start, the heaviest transaction in the game, under it.
 
 Version history: v1 (two players, 1 Dec) at [`0x2f1a9c96…4030`](https://sepolia.etherscan.io/address/0x2f1a9c96dfBc850145f2886A463da99682e24030)
 played six full games against the house on Sepolia, every call settled by public decryption. v2 (this code) adds 3 and 4 player tables,
-the game key, the showdown recount and the wins count.
+the game key, confidential chip stakes, the showdown recount and the wins count.
 
 ## Run it
 
 ```
 npm ci
-npx hardhat test                                   # 10 tests on the FHEVM mock + gas table
+npx hardhat test                                   # 14 tests on the FHEVM mock + gas table
 npx hardhat deploy --network sepolia --tags HushDice
 cd web && npm ci && VITE_HUSHDICE_ADDRESS=0x... VITE_HUSHDICE_DEPLOY_BLOCK=<block> npm run build
 node scripts/serve-dist.mjs web/dist 8896          # serves with the cross-origin isolation headers the toolkit needs
@@ -108,7 +122,9 @@ node scripts/serve-dist.mjs web/dist 8896          # serves with the cross-origi
 Tests cover: seat limits and early start; each player can decrypt only their own dice (opponents and outsiders refused); a 4-player call
 counted over every hand; an exact bid with wild 1s; turn rotation and the dice-in-play cap; post-round public decryption recomputing the
 verdict; a forged verdict proof refused; illegal raises, out-of-turn moves and outsiders refused; timeouts claimed by anyone; and a
-three-player game played to the end with knocked-out seats skipped and the winner counted.
+three-player game played to the end with knocked-out seats skipped and the winner counted; the chip faucet with private balances; a
+staked three-player game where the winner's balance grows by exactly the other stakes; a seat that cannot pay (nothing reverts, and
+it can never profit); and a staked four-player start inside the HCU limits.
 
 House seats: `bot/bot.mjs` (one process per seat, `BOT_INDEX`, its own `BOT_KEY`), `bot/hushdice-bot@.service` for systemd.
 `node bot/bot.mjs --policy-test` shows the decision rule; `--dry` reads the live tables and sends nothing.
@@ -117,7 +133,7 @@ House seats: `bot/bot.mjs` (one process per seat, `BOT_INDEX`, its own `BOT_KEY`
 ## Credits
 
 Scaffolded from [zama-ai/fhevm-hardhat-template](https://github.com/zama-ai/fhevm-hardhat-template) (BSD-3-Clause-Clear, see LICENSE).
-Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT). Fonts: Young Serif and Atkinson
+Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama), `@openzeppelin/confidential-contracts` (MIT) and ethers (MIT). Fonts: Young Serif and Atkinson
 Hyperlegible (SIL OFL, Google Fonts). Sound effects: Kenney (kenney.nl), CC0, licence files in `web/public/sfx/`.
 
 This project is not audited, endorsed or operated by Zama. Use at your own risk.
