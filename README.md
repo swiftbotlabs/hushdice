@@ -1,52 +1,123 @@
 # Hushdice
 
-**Liar's Dice where nobody sees the dice, not even us.** Built on Zama's FHEVM for the Zama Developer Program, Season 5 (Confidential Gaming).
+**Liar's Dice for 2 to 4 players where nobody sees the dice, not even us.** Built on the Zama Protocol (FHEVM), live on Sepolia.
 
-Two players, five dice each. Take turns bidding "there are at least N dice showing F on the table", or call **Liar!** on the last bid.
-1s are wild unless the bid is on 1s. Whoever is wrong loses a die; lose all five and you lose the game.
+- Play: **https://apps.swiftbotlab.workers.dev/hushdice/** (watch any table with no wallet; play with a game key or a browser wallet)
+- Contract (Sepolia): [`__HUSHDICE_ADDRESS__`](https://sepolia.etherscan.io/address/__HUSHDICE_ADDRESS__), source verified on [Sourcify](https://repo.sourcify.dev/11155111/__HUSHDICE_ADDRESS__)
+- Video pitch: __VIDEO_URL__
 
-## Why it needs encryption
+> This project is not audited, endorsed or operated by Zama. Use at your own risk.
 
-On a public chain, dice are visible to everyone. With commit-reveal, the player who is about to lose can simply refuse to reveal and stall
-the game. Hushdice does neither:
+Everyone at the table has five dice under a cup. Take turns bidding "there are at least N dice showing F on the whole table", or call
+**Liar!** on the last bid. 1s are wild unless the bid is on 1s; a bid on 1s counts double. Whoever is wrong loses a die. Lose all your dice
+and you are out. The last player with dice wins.
 
-- **The dice are rolled on chain with encrypted randomness** (`FHE.randEuint16`, reduced to 1..6). The contract never holds them in clear.
-  Each die's access list lets only its owner decrypt it, in their own browser (EIP-712 user decryption).
-- **The contract settles every call itself.** On "Liar!", it counts the bid face across *both* encrypted hands (`FHE.eq`, `FHE.or` for wild 1s,
-  `FHE.select`, `FHE.add`) and compares the count with the bid (`FHE.ge`). Only that one bit is made publicly decryptable.
-- **Anyone can settle**: they fetch the verdict's public decryption with its KMS signatures and send it to `settle()`, which checks the
-  signatures on chain (`FHE.checkSignatures`). Nobody has to reveal a hand, so nobody can stall. A player who lets their turn run out
-  (120 s) loses the round, and anyone can claim that.
-- **Every verdict can be checked afterwards.** When a round ends, its dice become publicly decryptable, so anyone can recompute the count.
-  During the round they stay private.
+## Why this game could not exist on a public chain before
 
-What is public by design: who bid what and when, how many dice each player has left, and each verdict bit.
+Liar's Dice is a game about hidden information. On a public chain it breaks in two ways:
+
+1. **The dice are visible.** Anything a contract stores, every node can read. A hand that sits on chain in clear is a hand everyone sees.
+2. **Commit-reveal lets the loser stall.** The usual fix is to commit to a hidden hand and reveal it later. But when somebody calls liar,
+   the player who is about to lose a die can simply never reveal. The game stops, and a timeout punishes the wrong person or no one.
+
+Hushdice removes both problems with fully homomorphic encryption:
+
+- **The dice are rolled on chain with encrypted randomness** (`FHE.randEuint16`, reduced to 1..6). The contract never holds a die in
+  clear. Each die's access list names only its owner, who decrypts it in their own browser (EIP-712 user decryption).
+- **The contract settles every call itself.** On "Liar!" it compares every die on the table with the bid face and adds the matches up
+  *while they stay encrypted* (`FHE.eq`, `FHE.or` for wild 1s, `FHE.select`, `FHE.add`), then tests the total against the bid (`FHE.ge`).
+  Only that one bit is made publicly decryptable.
+- **Anyone can finish the call.** They fetch the bit's public decryption with the decryption network's signatures and send it to
+  `settle()`, which checks the signatures on chain (`FHE.checkSignatures`). Nobody has to reveal a hand, so nobody can stall. A player
+  who lets their turn run out (120 s) loses the round, and anyone can claim that.
+- **Every verdict can be checked afterwards.** When a round ends, its dice become publicly decryptable. The page decrypts every hand,
+  recounts the bid and shows whether the contract's verdict matches. During the round, the dice stay private.
+
+```mermaid
+sequenceDiagram
+    participant P as Players (2-4)
+    participant C as HushDice contract
+    participant K as Zama decryption network
+    C->>C: roll 5 encrypted dice per player (randEuint16 mod 6 + 1)
+    C-->>P: each die allowed only to its owner (ACL)
+    P->>K: user decryption of my own dice (EIP-712)
+    K-->>P: my dice, decrypted in my browser only
+    P->>C: bid(qty, face) ... raise ... callLiar()
+    C->>C: count = sum(select(die == face or die == 1)) over every hand, verdict = count >= qty (all encrypted)
+    C-->>K: makePubliclyDecryptable(verdict) - one bit
+    P->>K: publicDecrypt(verdict) - anyone, no permission needed
+    K-->>P: cleartext bit + KMS signatures
+    P->>C: settle(bit, proof)
+    C->>C: checkSignatures, loser loses a die, round dice made public for audit, next round rolled
+```
+
+### What is public, what is private
+
+| Data | Who can read it | When |
+| --- | --- | --- |
+| Your dice | you only (ACL: `FHE.allow(die, you)`) | during the round |
+| Everyone's dice | anyone (`makePubliclyDecryptable`) | after the round ends, for audit |
+| The call's result (bid right or wrong) | anyone | once the call is made |
+| The running count of a call | nobody, ever | computed and compared under encryption |
+| Bids, turns, dice left per player, timeouts, winners | anyone | always (public by design) |
+
+The house seats are ordinary players. Each one is a separate process with its own key and reads only its own dice through the same
+user decryption as you, so the house can't see your hand either.
 
 ## Play
-- Web: `web/` (Vite). Connect a wallet on Sepolia, open a table, share its number, both press "Show my dice", bid, call.
-  After a round, "Recompute its verdict" decrypts that round's dice (public now) and checks the contract's count.
-- Practice alone: `bot/bot.mjs` is a house player with its own key. It can decrypt only its own dice, exactly like you, so it can't cheat
-  either. It takes an open table only after 30 s (`JOIN_AFTER_S`), so a friend you shared the number with gets the seat first.
-  `node bot/bot.mjs --policy-test` shows its decision rule offline; `--dry` reads the live tables and says what it would do, sending nothing.
-  `scripts/vs-bot-sepolia.ts` plays a whole game against it from the command line.
 
-## Run the tests
-```
-npm ci
-npx hardhat test          # 8 tests on the FHEVM mock: roll + access control, verdicts against the real count (wild 1s included),
-                          # a forged verdict proof refused, illegal raises, turn order, timeouts, post-round audit, a whole game
-```
-Gas on the mock: open a table 67k, join (rolls 10 encrypted dice) 1.26M, bid 35k, Liar! (encrypted count over 10 dice) 0.76M,
-settle (proof check + next roll) 1.46M.
+- **Watch** any table without a wallet: the lobby lists recent tables; finished rounds show every hand and the recount.
+- **Play with a game key**: the page makes a Sepolia test key in your browser and signs every move with it, so there are no wallet
+  pop-ups during play. Send it about 0.02 SepoliaETH from a faucet or with "Send 0.02 from my wallet".
+- **Or use your browser wallet** on Sepolia; each move asks it to confirm.
+- **Open a table** for 2, 3 or 4 players and share the invite link. Empty seats are taken by the house after about 30 seconds. The host
+  can also start early with the players already seated.
 
 ## Contracts
-- `contracts/HushDice.sol`: tables, encrypted rolls, bids, calls, settlement, timeouts, post-round audit.
-- Sepolia: [`0x2f1a9c96dfBc850145f2886A463da99682e24030`](https://sepolia.etherscan.io/address/0x2f1a9c96dfBc850145f2886A463da99682e24030)
-  (deploy tx [`0x08159d4a…`](https://sepolia.etherscan.io/tx/0x08159d4a2737e83891c30e2bcc3b9aeccedb1002e0032e70b14d9cba12135a1c)).
-  First live round, table 1: each player decrypted only their own dice through the relayer, a bid of three 4s was called, the
-  verdict was publicly decrypted (true: 4 fours plus 3 wild ones) and `settle` checked the decryption proof on chain
-  ([settle tx](https://sepolia.etherscan.io/tx/0x04d6509190c190aa187d84c5f5cb3464de9ec15ad0454782134922fea6cb2d11)).
+
+`contracts/HushDice.sol`: tables for 2 to 4 players, encrypted rolls, bids with the standard raise rule (wild 1s, bids on 1s count double),
+calls counted under encryption, settlement by KMS-signed public decryption, turn timeouts, post-round audit, and a public wins count.
+
+Gas on the FHEVM mock (`npx hardhat test`):
+
+| Action | 2 players | 4 players |
+| --- | --- | --- |
+| open a table | 92k | 75k |
+| last seat joins (rolls every die) | 1.24M (10 dice) | 2.34M (20 dice) |
+| bid | 37k | 38k |
+| Liar! (encrypted count over every die) | 0.76M | 1.37M |
+| settle (signature check, next roll) | 1.46M | 2.90M |
+
+HCU budget at four players stays inside the protocol's per-transaction limits (20M total, 5M depth): a roll costs about 0.7M HCU per die,
+independent per die; a call about 0.28M per die, with only the running sum in sequence (depth about 1.9M at 20 dice).
+
+Version history: v1 (two players, 1 Dec) at [`0x2f1a9c96…4030`](https://sepolia.etherscan.io/address/0x2f1a9c96dfBc850145f2886A463da99682e24030)
+played six full games against the house on Sepolia, every call settled by public decryption. v2 (this code) adds 3 and 4 player tables,
+the game key, the showdown recount and the wins count.
+
+## Run it
+
+```
+npm ci
+npx hardhat test                                   # 10 tests on the FHEVM mock + gas table
+npx hardhat deploy --network sepolia --tags HushDice
+cd web && npm ci && VITE_HUSHDICE_ADDRESS=0x... VITE_HUSHDICE_DEPLOY_BLOCK=<block> npm run build
+node scripts/serve-dist.mjs web/dist 8896          # serves with the cross-origin isolation headers the toolkit needs
+```
+
+Tests cover: seat limits and early start; each player can decrypt only their own dice (opponents and outsiders refused); a 4-player call
+counted over every hand; an exact bid with wild 1s; turn rotation and the dice-in-play cap; post-round public decryption recomputing the
+verdict; a forged verdict proof refused; illegal raises, out-of-turn moves and outsiders refused; timeouts claimed by anyone; and a
+three-player game played to the end with knocked-out seats skipped and the winner counted.
+
+House seats: `bot/bot.mjs` (one process per seat, `BOT_INDEX`, its own `BOT_KEY`), `bot/hushdice-bot@.service` for systemd.
+`node bot/bot.mjs --policy-test` shows the decision rule; `--dry` reads the live tables and sends nothing.
+`scripts/play-web.cjs` plays through the real page in headless Chrome with a game key and records the screen.
 
 ## Credits
+
 Scaffolded from [zama-ai/fhevm-hardhat-template](https://github.com/zama-ai/fhevm-hardhat-template) (BSD-3-Clause-Clear, see LICENSE).
-Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT). Sound effects: Kenney (kenney.nl), CC0, licence files in `web/public/sfx/`.
+Uses `@fhevm/solidity`, `@fhevm/hardhat-plugin`, `@zama-fhe/relayer-sdk` (Zama) and ethers (MIT). Fonts: Young Serif and Atkinson
+Hyperlegible (SIL OFL, Google Fonts). Sound effects: Kenney (kenney.nl), CC0, licence files in `web/public/sfx/`.
+
+This project is not audited, endorsed or operated by Zama. Use at your own risk.
