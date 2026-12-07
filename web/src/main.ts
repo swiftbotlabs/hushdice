@@ -32,7 +32,14 @@ let me = "";
 let cw: Contract | null = null;
 let mode: "none" | "key" | "wallet" = "none";
 let fhePromise: Promise<FhevmInstance> | null = null;
-const fhe = () => (fhePromise ??= (async () => { log("Loading the encryption toolkit…"); await initSDK(); const f = await createInstance({ ...SepoliaConfig, network: RPCS[0] }); log("Encryption toolkit ready."); return f; })());
+const fhe = () => (fhePromise ??= (async () => {
+  log("Loading the encryption toolkit…");
+  await initSDK();
+  const f = await createInstance({ ...SepoliaConfig, network: RPCS[0] });
+  log("Encryption toolkit ready.");
+  return f;
+})().catch((e) => { fhePromise = null; throw e; })); // a failed load is retried on the next use
+const warmFhe = () => { fhe().catch((e) => log(`Encryption toolkit: ${errText(e)}`)); };
 
 // ---------------------------------------------------------------------------------------------------------------- dice art
 const PIPS: Record<number, [number, number][]> = {
@@ -99,7 +106,7 @@ async function useKey() {
   signer = w; me = w.address; mode = "key"; cw = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI as any, w);
   $("keybox").hidden = false; $("keyAddr").textContent = me;
   $("who").textContent = `Playing with game key ${short(me)}. Moves are signed here, no pop-ups.`;
-  await showBalance(); void fhe(); render();
+  await showBalance(); warmFhe(); render();
 }
 let keyBalance = 0;
 async function showBalance() {
@@ -121,7 +128,7 @@ async function useWallet() {
   signer = s; me = getAddress(await s.getAddress()); mode = "wallet"; cw = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI as any, s);
   $("keybox").hidden = true;
   $("who").textContent = `Playing as ${short(me)} with your browser wallet. Each move asks your wallet to confirm.`;
-  void fhe(); render();
+  warmFhe(); render();
 }
 async function fundKey() {
   const key = gameKey();
