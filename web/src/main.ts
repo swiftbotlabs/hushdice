@@ -81,17 +81,26 @@ const nameOf = (i: number) => {
 
 // ---------------------------------------------------------------------------------------------------------------- events
 // One log stream per table (topic1 = table id), read incrementally from the deploy block in windows public RPCs accept.
-const logCache = new Map<string, { to: number; logs: { name: string; args: any; tx: string; block: number }[] }>();
+const logCache = new Map<string, { to: number; seen: Set<string>; logs: { name: string; args: any; tx: string; block: number; index: number }[] }>();
+// Public RPCs behind the fallback provider can lag a block or two behind the head they report, so each read re-scans the last
+// RESCAN blocks and de-duplicates by (tx, log index): a log a lagging node missed is picked up on the next read, never lost.
+const RESCAN = 30;
 async function tableLogs(id: bigint) {
   const k = String(id);
-  const entry = logCache.get(k) ?? { to: DEPLOY_BLOCK - 1, logs: [] };
+  const entry = logCache.get(k) ?? { to: DEPLOY_BLOCK - 1, logs: [], seen: new Set<string>() };
   const head = await reader.getBlockNumber();
-  for (let from = entry.to + 1; from <= head; from += 45000) {
+  const start = Math.max(DEPLOY_BLOCK, entry.to + 1 - RESCAN);
+  for (let from = start; from <= head; from += 45000) {
     const to = Math.min(head, from + 44999);
     const raw: Log[] = await reader.getLogs({ address: HUSHDICE_ADDRESS, topics: [null, zeroPadValue(toBeHex(id), 32)], fromBlock: from, toBlock: to });
-    for (const l of raw) { try { const p = iface.parseLog(l)!; entry.logs.push({ name: p.name, args: p.args, tx: l.transactionHash, block: l.blockNumber }); } catch { /* not ours */ } }
-    entry.to = to;
+    for (const l of raw) {
+      const key = `${l.transactionHash}:${l.index}`;
+      if (entry.seen.has(key)) continue;
+      try { const p = iface.parseLog(l)!; entry.logs.push({ name: p.name, args: p.args, tx: l.transactionHash, block: l.blockNumber, index: l.index }); entry.seen.add(key); } catch { /* not ours */ }
+    }
+    entry.to = Math.max(entry.to, to);
   }
+  entry.logs.sort((a, b) => a.block - b.block || a.index - b.index);
   logCache.set(k, entry);
   return entry.logs;
 }
@@ -248,7 +257,10 @@ async function settle() {
 // request), so the showdown never blocks the table: it runs on its own, asks for all hands in ONE request, shows how long it has
 // waited, gives up on a request after 60 s and tries again, and keeps every decrypted round so going back to it is instant.
 let shownRound = "";
-let selectedRound: number | null = null; // null = follow the latest finished round
+let selectedRound: number | null = null; // null = follow along live
+let liveShown = 0; // last round the live view finished showing (0 = nothing yet: start from the newest finished round)
+let liveShownAt = 0;
+const MIN_SHOW = 7000; // a live showdown stays up at least this long before the next finished round replaces it
 let sdBusy = "";
 const handCache = new Map<string, number[][]>();
 const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<T>((_, j) => setTimeout(() => j(new Error(`no answer in ${ms / 1000} s`)), ms))]);
@@ -285,8 +297,16 @@ async function showdown(force = false) {
   const ends = logs.filter((l) => l.name === "Settled" || l.name === "TimedOut");
   if (!ends.length) { $("showdown").hidden = true; return; }
   const endRounds = ends.map((e) => Number(e.args.round));
-  if (selectedRound === endRounds[endRounds.length - 1]) selectedRound = null; // back on the newest round: follow along again
-  const round = selectedRound !== null && endRounds.includes(selectedRound) ? selectedRound : endRounds[endRounds.length - 1];
+  if (selectedRound === endRounds[endRounds.length - 1]) { selectedRound = null; liveShown = 0; } // back on the newest: follow along again
+  // Live: every finished round in order (none skipped when two calls settle close together); on opening a table, the newest one.
+  let round: number;
+  if (selectedRound !== null && endRounds.includes(selectedRound)) round = selectedRound;
+  else {
+    const pending = endRounds.filter((r) => r > liveShown);
+    if (!liveShown || !pending.length) round = liveShown && !pending.length ? liveShown : endRounds[endRounds.length - 1];
+    else if (Date.now() - liveShownAt < MIN_SHOW && `${gameId}:${liveShown}` === shownRound) return; // let the current one be read
+    else round = pending[0];
+  }
   const end = ends[endRounds.lastIndexOf(round)];
   const key = `${gameId}:${round}`;
   if ((shownRound === key && !force) || sdBusy === key) return;
@@ -314,6 +334,7 @@ async function showdown(force = false) {
   }
   if (sdBusy !== key) return; // the viewer moved to another round or table meanwhile
   sdBusy = ""; shownRound = key;
+  if (selectedRound === null) { liveShown = round; liveShownAt = Date.now(); }
   const last = bids[bids.length - 1]?.args;
   const face = last ? Number(last.face) : 0, qty = last ? Number(last.qty) : 0;
   const hit = (d: number) => face > 0 && (d === face || (face !== 1 && d === 1));
@@ -446,7 +467,7 @@ async function refresh() {
 }
 
 async function openTable(id: bigint) {
-  gameId = id; g = null; myDice = null; shownRound = ""; sdBusy = ""; selectedRound = null; lastRoundSeen = "";
+  gameId = id; g = null; myDice = null; shownRound = ""; sdBusy = ""; selectedRound = null; liveShown = 0; liveShownAt = 0; lastRoundSeen = "";
   $<HTMLInputElement>("gid").value = String(id);
   history_replace(id);
   await refresh();
