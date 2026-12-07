@@ -5,9 +5,7 @@ import { FhevmType } from "@fhevm/hardhat-plugin";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { HushDice } from "../types";
 
-type Signers = { alice: HardhatEthersSigner; bob: HardhatEthersSigner; eve: HardhatEthersSigner };
-
-async function myDice(c: HushDice, addr: string, id: bigint, round: number, seat: number, who: HardhatEthersSigner) {
+async function handDice(c: HushDice, addr: string, id: bigint, round: number, seat: number, who: HardhatEthersSigner) {
   const handles = await c.getDice(id, round, seat);
   const left = (await c.getGame(id)).diceLeft[seat];
   const out: number[] = [];
@@ -15,18 +13,15 @@ async function myDice(c: HushDice, addr: string, id: bigint, round: number, seat
   return out;
 }
 
-function trueCount(all: number[], face: number) {
-  return all.filter((d) => d === face || (face !== 1 && d === 1)).length;
-}
+const trueCount = (all: number[], face: number) => all.filter((d) => d === face || (face !== 1 && d === 1)).length;
 
-describe("HushDice", function () {
-  let s: Signers;
+describe("HushDice (2 to 4 players)", function () {
+  let p: HardhatEthersSigner[]; // p[0..3] players, p[4] outsider
   let c: HushDice;
   let addr: string;
 
   before(async function () {
-    const [a, b, e] = await ethers.getSigners();
-    s = { alice: a, bob: b, eve: e };
+    p = (await ethers.getSigners()).slice(0, 5);
   });
 
   beforeEach(async function () {
@@ -35,105 +30,138 @@ describe("HushDice", function () {
     addr = await c.getAddress();
   });
 
-  async function start() {
-    await (await c.connect(s.alice).create()).wait();
-    await (await c.connect(s.bob).join(1)).wait();
-    return 1n;
+  async function table(n: number) {
+    await (await c.connect(p[0]).create(n)).wait();
+    const id = await c.gameCount();
+    for (let i = 1; i < n; i++) await (await c.connect(p[i]).join(id)).wait();
+    return id;
   }
 
-  async function settleCall(id: bigint) {
+  const settleCall = async (id: bigint) => {
     const h = await c.getVerdict(id);
     const r = await fhevm.publicDecrypt([h]);
     return c.settle(id, r.abiEncodedClearValues, r.decryptionProof);
-  }
+  };
 
-  it("rolls 5 dice each in 1..6; each player can decrypt only their own", async function () {
-    const id = await start();
-    const a = await myDice(c, addr, id, 1, 0, s.alice);
-    const b = await myDice(c, addr, id, 1, 1, s.bob);
-    expect(a.length).to.eq(5);
-    for (const d of [...a, ...b]) expect(d).to.be.within(1, 6);
-    const bobHandles = await c.getDice(id, 1, 1);
-    await expect(fhevm.userDecryptEuint(FhevmType.euint8, bobHandles[0], addr, s.alice)).to.be.rejected;
-    await expect(fhevm.userDecryptEuint(FhevmType.euint8, bobHandles[0], addr, s.eve)).to.be.rejected;
+  it("seats 2..4 only; starts by itself when full; dice in 1..6 and each player can decrypt only their own", async function () {
+    await expect(c.create(1)).to.be.revertedWithCustomError(c, "BadSeats");
+    await expect(c.create(5)).to.be.revertedWithCustomError(c, "BadSeats");
+    const id = await table(3);
+    const g = await c.getGame(id);
+    expect(Number(g.phase)).to.eq(1);
+    expect(g.diceLeft.map(Number)).to.deep.eq([5, 5, 5, 0]);
+    for (let s = 0; s < 3; s++) for (const d of await handDice(c, addr, id, 1, s, p[s])) expect(d).to.be.within(1, 6);
+    const h1 = (await c.getDice(id, 1, 1))[0];
+    for (const who of [p[0], p[2], p[4]]) await expect(fhevm.userDecryptEuint(FhevmType.euint8, h1, addr, who)).to.be.rejected;
+    await expect(c.connect(p[3]).join(id)).to.be.revertedWithCustomError(c, "BadState"); // full
   });
 
-  it("a call is settled by the contract's own count: verdict equals the count over both hands, loser loses a die", async function () {
-    const id = await start();
-    const all = [...(await myDice(c, addr, id, 1, 0, s.alice)), ...(await myDice(c, addr, id, 1, 1, s.bob))];
+  it("refuses a second seat for the same address; the host may start early", async function () {
+    await (await c.connect(p[0]).create(4)).wait();
+    await expect(c.connect(p[0]).join(1)).to.be.revertedWithCustomError(c, "BadState");
+    await expect(c.connect(p[0]).start(1)).to.be.revertedWithCustomError(c, "BadState"); // alone
+    await (await c.connect(p[1]).join(1)).wait();
+    await expect(c.connect(p[1]).start(1)).to.be.revertedWithCustomError(c, "BadState"); // not the host
+    await (await c.connect(p[0]).start(1)).wait();
+    const g = await c.getGame(1);
+    expect(Number(g.seats)).to.eq(2);
+    expect(Number(g.phase)).to.eq(1);
+  });
+
+  it("4 players: a call counts every hand under encryption (wrong bid: the bidder loses a die)", async function () {
+    const id = await table(4);
+    const all: number[] = [];
+    for (let s = 0; s < 4; s++) all.push(...(await handDice(c, addr, id, 1, s, p[s])));
     const face = 5;
-    const qty = trueCount(all, face) + 1; // one more than there really is: the bid is wrong
-    await (await c.connect(s.alice).bid(id, qty, face)).wait();
-    await (await c.connect(s.bob).callLiar(id)).wait();
+    const qty = trueCount(all, face) + 1; // one more than the table holds
+    await (await c.connect(p[0]).bid(id, qty, face)).wait();
+    await (await c.connect(p[1]).callLiar(id)).wait();
     await expect(settleCall(id)).to.emit(c, "Settled").withArgs(id, 1, false, 0);
     const g = await c.getGame(id);
-    expect(g.diceLeft[0]).to.eq(4);
-    expect(g.diceLeft[1]).to.eq(5);
-    expect(g.round).to.eq(2);
-    expect(g.turn).to.eq(0); // the loser starts
+    expect(g.diceLeft.map(Number)).to.deep.eq([4, 5, 5, 5]);
+    expect(Number(g.turn)).to.eq(0); // the loser starts
   });
 
-  it("a right bid makes the caller lose (exact count, wild 1s counted)", async function () {
-    const id = await start();
-    const all = [...(await myDice(c, addr, id, 1, 0, s.alice)), ...(await myDice(c, addr, id, 1, 1, s.bob))];
+  it("an exact bid is right (wild 1s counted across all hands): the caller loses", async function () {
+    const id = await table(3);
+    const all: number[] = [];
+    for (let s = 0; s < 3; s++) all.push(...(await handDice(c, addr, id, 1, s, p[s])));
     const face = 3;
     const n = trueCount(all, face);
-    if (n === 0) this.skip(); // can't bid 0
-    await (await c.connect(s.alice).bid(id, n, face)).wait();
-    await (await c.connect(s.bob).callLiar(id)).wait();
+    if (n === 0) this.skip();
+    await (await c.connect(p[0]).bid(id, n, face)).wait();
+    await (await c.connect(p[1]).callLiar(id)).wait();
     await expect(settleCall(id)).to.emit(c, "Settled").withArgs(id, 1, true, 1);
+    expect((await c.getGame(id)).diceLeft.map(Number)).to.deep.eq([5, 4, 5, 0]);
   });
 
-  it("after a round, its dice are publicly decryptable and recompute the verdict", async function () {
-    const id = await start();
-    await (await c.connect(s.alice).bid(id, 1, 2)).wait();
-    await (await c.connect(s.bob).callLiar(id)).wait();
+  it("turns rotate in seat order and a bid may not exceed the dice in play", async function () {
+    const id = await table(3);
+    await expect(c.connect(p[1]).bid(id, 1, 2)).to.be.revertedWithCustomError(c, "NotYourTurn");
+    await expect(c.connect(p[0]).bid(id, 16, 2)).to.be.revertedWithCustomError(c, "BadBid"); // 15 dice in play
+    await (await c.connect(p[0]).bid(id, 1, 2)).wait();
+    expect(Number((await c.getGame(id)).turn)).to.eq(1);
+    await (await c.connect(p[1]).bid(id, 1, 3)).wait();
+    expect(Number((await c.getGame(id)).turn)).to.eq(2);
+    await (await c.connect(p[2]).bid(id, 1, 4)).wait();
+    expect(Number((await c.getGame(id)).turn)).to.eq(0);
+  });
+
+  it("after a round its dice are publicly decryptable and recompute the verdict", async function () {
+    const id = await table(3);
+    await (await c.connect(p[0]).bid(id, 2, 2)).wait();
+    await (await c.connect(p[1]).callLiar(id)).wait();
     await (await settleCall(id)).wait();
-    const handles = [...(await c.getDice(id, 1, 0)), ...(await c.getDice(id, 1, 1))];
-    const r = await fhevm.publicDecrypt(handles.map((h) => h as string));
-    const vals = handles.map((h) => Number(r.clearValues[h as string]));
+    const handles: string[] = [];
+    for (let s = 0; s < 3; s++) handles.push(...((await c.getDice(id, 1, s)) as unknown as string[]));
+    const r = await fhevm.publicDecrypt(handles);
+    const vals = handles.map((h) => Number(r.clearValues[h]));
     const ev = (await c.queryFilter(c.filters.Settled(id)))[0];
-    expect(ev.args.bidWasRight).to.eq(trueCount(vals, 2) >= 1);
+    expect(ev.args.bidWasRight).to.eq(trueCount(vals, 2) >= 2);
   });
 
-  it("refuses a bad settle proof, illegal raises, out-of-turn moves and outsiders", async function () {
-    const id = await start();
-    await expect(c.connect(s.bob).bid(id, 2, 3)).to.be.revertedWithCustomError(c, "NotYourTurn");
-    await expect(c.connect(s.eve).bid(id, 2, 3)).to.be.revertedWithCustomError(c, "NotPlayer");
-    await (await c.connect(s.alice).bid(id, 3, 4)).wait();
-    await expect(c.connect(s.bob).bid(id, 3, 3)).to.be.revertedWithCustomError(c, "BadBid"); // lower face, same qty
-    await expect(c.connect(s.bob).bid(id, 3, 4)).to.be.revertedWithCustomError(c, "BadBid"); // equal
-    await expect(c.connect(s.bob).bid(id, 1, 1)).to.be.revertedWithCustomError(c, "BadBid"); // 1 one < 3 fours
-    await (await c.connect(s.bob).bid(id, 2, 1)).wait(); // 2 ones (= 4 of a face) beats 3 fours
-    await (await c.connect(s.alice).callLiar(id)).wait();
+  it("refuses a forged verdict, illegal raises, out-of-turn moves and outsiders", async function () {
+    const id = await table(2);
+    await expect(c.connect(p[1]).bid(id, 2, 3)).to.be.revertedWithCustomError(c, "NotYourTurn");
+    await expect(c.connect(p[4]).bid(id, 2, 3)).to.be.revertedWithCustomError(c, "NotPlayer");
+    await (await c.connect(p[0]).bid(id, 3, 4)).wait();
+    await expect(c.connect(p[1]).bid(id, 3, 3)).to.be.revertedWithCustomError(c, "BadBid");
+    await expect(c.connect(p[1]).bid(id, 3, 4)).to.be.revertedWithCustomError(c, "BadBid");
+    await expect(c.connect(p[1]).bid(id, 1, 1)).to.be.revertedWithCustomError(c, "BadBid"); // 1 one < 3 fours
+    await (await c.connect(p[1]).bid(id, 2, 1)).wait(); // 2 ones beat 3 fours
+    await (await c.connect(p[0]).callLiar(id)).wait();
     const h = await c.getVerdict(id);
     const r = await fhevm.publicDecrypt([h]);
     const flipped = ethers.AbiCoder.defaultAbiCoder().encode(["bool"], [!r.clearValues[h as string]]);
     await expect(c.settle(id, flipped, r.decryptionProof)).to.be.reverted;
   });
 
-  it("no stalling: a player who lets the turn time run out loses the round, claimed by anyone", async function () {
-    const id = await start();
-    await (await c.connect(s.alice).bid(id, 2, 6)).wait();
-    await expect(c.connect(s.eve).claimTimeout(id)).to.be.revertedWithCustomError(c, "TooEarly");
+  it("no stalling: a player who lets the turn run out loses the round, claimed by anyone", async function () {
+    const id = await table(2);
+    await (await c.connect(p[0]).bid(id, 2, 6)).wait();
+    await expect(c.connect(p[4]).claimTimeout(id)).to.be.revertedWithCustomError(c, "TooEarly");
     await time.increase(121);
-    await expect(c.connect(s.eve).claimTimeout(id)).to.emit(c, "TimedOut").withArgs(id, 1, 1);
-    expect((await c.getGame(id)).diceLeft[1]).to.eq(4);
+    await expect(c.connect(p[4]).claimTimeout(id)).to.emit(c, "TimedOut").withArgs(id, 1, 1);
+    expect(Number((await c.getGame(id)).diceLeft[1])).to.eq(4);
   });
 
-  it("plays a whole game to the end", async function () {
-    const id = await start();
-    for (let k = 0; k < 9; k++) {
+  it("3 players to the end: knocked-out seats are skipped and the winner is on the leaderboard", async function () {
+    const id = await table(3);
+    for (let k = 0; k < 40; k++) {
       const g = await c.getGame(id);
       if (Number(g.phase) === 3) break;
-      const starter = g.turn === 0n ? s.alice : s.bob;
-      const other = g.turn === 0n ? s.bob : s.alice;
-      await (await c.connect(starter).bid(id, 1, 6)).wait();
-      await (await c.connect(other).callLiar(id)).wait();
+      const t = Number(g.turn);
+      await (await c.connect(p[t]).bid(id, 1, 6)).wait();
+      const g2 = await c.getGame(id);
+      expect(Number(g2.diceLeft[Number(g2.turn)])).to.be.greaterThan(0); // never a knocked-out seat
+      await (await c.connect(p[Number(g2.turn)]).callLiar(id)).wait();
       await (await settleCall(id)).wait();
     }
     const g = await c.getGame(id);
     expect(Number(g.phase)).to.eq(3);
-    expect(Number(g.diceLeft[0]) === 0 || Number(g.diceLeft[1]) === 0).to.eq(true);
+    const alive = g.diceLeft.map(Number).filter((n) => n > 0);
+    expect(alive.length).to.eq(1);
+    expect(Number(g.diceLeft[Number(g.winner)])).to.be.greaterThan(0);
+    expect(Number(await c.wins(g.players[Number(g.winner)]))).to.eq(1);
   });
 });

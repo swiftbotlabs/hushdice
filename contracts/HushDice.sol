@@ -1,72 +1,96 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {FHE, euint8, euint16, ebool} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint8, ebool} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
-/// @title HushDice: Liar's Dice where the dice stay encrypted and the contract settles every call itself
-/// @notice Two players, 5 dice each. Dice are rolled on chain with FHE randomness; each player can decrypt only their own.
-///         A bid is "at least `qty` dice show `face`" (1s are wild unless the bid is on 1s). When a player calls "liar", the
-///         contract counts the face across BOTH encrypted hands and publishes only the one-bit verdict for public decryption.
-///         Anyone can then settle with the KMS-signed cleartext: nobody has to reveal a hand, so the loser can't stall.
-///         A player who doesn't act within the turn time loses the round (anyone can claim the timeout).
-///         After a round is settled its dice become publicly decryptable, so anyone can recompute the verdict.
+/// @title HushDice: Liar's Dice for 2 to 4 players where the dice stay encrypted and the contract settles every call itself
+/// @notice Every player has 5 dice, rolled on chain with FHE randomness; each player can decrypt only their own.
+///         A bid is "at least `qty` dice on the whole table show `face`" (1s are wild unless the bid is on 1s). The player whose
+///         turn it is either raises or calls "liar" on the standing bid. On a call the contract counts the face across EVERY
+///         encrypted hand and publishes only the one-bit verdict for public decryption. Anyone can then settle with the KMS-signed
+///         cleartext: nobody has to reveal a hand, so a losing player can't stall. A player who lets the turn time run out loses
+///         the round (anyone can claim it). After a round ends its dice become publicly decryptable, so anyone can recompute
+///         the verdict. Last player with dice wins.
+/// @dev    Not audited. HCU budget at 4 players (20 dice): a roll is ~0.7M HCU per die (randEuint16 + rem + add), a call ~0.28M
+///         per die, all independent per die except the running count (depth ~1.9M), inside the 20M / 5M per-transaction limits.
 contract HushDice is ZamaEthereumConfig {
     uint8 public constant DICE = 5;
+    uint8 public constant MAX_SEATS = 4;
     uint64 public constant TURN_SECONDS = 120;
 
     enum Phase { Waiting, Bidding, Calling, Over }
 
     struct Game {
-        address[2] players;
-        uint8[2] diceLeft;
+        address[MAX_SEATS] players;
+        uint8[MAX_SEATS] diceLeft;
+        uint8 seats; // table size chosen by the host (2..4)
+        uint8 joined; // seats taken
         Phase phase;
-        uint8 turn; // index of the player to act
+        uint8 turn; // seat to act
         uint8 bidQty;
         uint8 bidFace; // 0 = no bid yet this round
-        uint8 bidder; // who made the standing bid
-        uint8 caller; // who called "liar"
+        uint8 bidder; // seat that made the standing bid
+        uint8 caller; // seat that called "liar"
         uint32 round;
         uint64 deadline;
-        ebool verdict; // true = the bid was right (the caller loses)
+        ebool verdict; // true = the bid was right (the caller loses a die)
         uint8 winner;
     }
 
     uint256 public gameCount;
     mapping(uint256 => Game) private games;
-    // dice[gameId][round][player][i]
+    // dice[gameId][round][seat][i]
     mapping(uint256 => mapping(uint32 => mapping(uint8 => euint8[DICE]))) private dice;
+    /// @notice Games won per address (public leaderboard).
+    mapping(address => uint32) public wins;
 
-    event GameCreated(uint256 indexed id, address indexed host);
-    event Joined(uint256 indexed id, address indexed player);
-    event Rolled(uint256 indexed id, uint32 round, uint8 dice0, uint8 dice1);
+    event GameCreated(uint256 indexed id, address indexed host, uint8 seats);
+    event Joined(uint256 indexed id, address indexed player, uint8 seat);
+    event Rolled(uint256 indexed id, uint32 round, uint8[MAX_SEATS] diceLeft);
     event Bid(uint256 indexed id, uint32 round, uint8 player, uint8 qty, uint8 face);
     event Called(uint256 indexed id, uint32 round, uint8 caller, bytes32 verdictHandle);
     event Settled(uint256 indexed id, uint32 round, bool bidWasRight, uint8 loser);
     event TimedOut(uint256 indexed id, uint32 round, uint8 loser);
-    event GameOver(uint256 indexed id, uint8 winner);
+    event GameOver(uint256 indexed id, uint8 winner, address winnerAddress);
 
     error BadState();
     error NotYourTurn();
     error BadBid();
     error NotPlayer();
     error TooEarly();
+    error BadSeats();
 
-    function create() external returns (uint256 id) {
+    /// @notice Open a table for `seats` players (2..4). The host takes seat 0.
+    function create(uint8 seats) external returns (uint256 id) {
+        if (seats < 2 || seats > MAX_SEATS) revert BadSeats();
         id = ++gameCount;
         Game storage g = games[id];
+        g.seats = seats;
         g.players[0] = msg.sender;
-        emit GameCreated(id, msg.sender);
+        g.joined = 1;
+        emit GameCreated(id, msg.sender, seats);
+        emit Joined(id, msg.sender, 0);
     }
 
+    /// @notice Take the next free seat. The game starts by itself when the table is full.
     function join(uint256 id) external {
         Game storage g = games[id];
-        if (g.phase != Phase.Waiting || g.players[0] == address(0) || g.players[1] != address(0)) revert BadState();
-        if (msg.sender == g.players[0]) revert BadState();
-        g.players[1] = msg.sender;
-        g.diceLeft = [DICE, DICE];
-        emit Joined(id, msg.sender);
-        _newRound(id, 0);
+        if (g.phase != Phase.Waiting || g.joined == 0 || g.joined >= g.seats) revert BadState();
+        for (uint8 i = 0; i < g.joined; i++) if (g.players[i] == msg.sender) revert BadState();
+        uint8 seat = g.joined;
+        g.players[seat] = msg.sender;
+        g.joined = seat + 1;
+        emit Joined(id, msg.sender, seat);
+        if (g.joined == g.seats) _start(id);
+    }
+
+    /// @notice The host may start early with the players already seated (at least 2).
+    function start(uint256 id) external {
+        Game storage g = games[id];
+        if (g.phase != Phase.Waiting || msg.sender != g.players[0] || g.joined < 2) revert BadState();
+        g.seats = g.joined;
+        _start(id);
     }
 
     /// @notice Raise the bid: more dice, or the same number of a higher face. Bids on 1s (wild) follow the usual halving rule.
@@ -75,17 +99,18 @@ contract HushDice is ZamaEthereumConfig {
         if (g.phase != Phase.Bidding) revert BadState();
         uint8 me = _seat(g);
         if (me != g.turn) revert NotYourTurn();
-        if (face < 1 || face > 6 || qty < 1 || qty > g.diceLeft[0] + g.diceLeft[1]) revert BadBid();
+        if (face < 1 || face > 6 || qty < 1 || qty > _diceInPlay(g)) revert BadBid();
         if (g.bidFace != 0 && !_isRaise(g.bidQty, g.bidFace, qty, face)) revert BadBid();
         g.bidQty = qty;
         g.bidFace = face;
         g.bidder = me;
-        g.turn = 1 - me;
+        g.turn = _next(g, me);
         g.deadline = uint64(block.timestamp) + TURN_SECONDS;
         emit Bid(id, g.round, me, qty, face);
     }
 
-    /// @notice Call "liar" on the standing bid. The contract counts on the encrypted dice; only the verdict bit is made public.
+    /// @notice Call "liar" on the standing bid. The contract counts the bid face over every encrypted hand and makes only the
+    ///         one-bit result (count >= bid) publicly decryptable.
     function callLiar(uint256 id) external {
         Game storage g = games[id];
         if (g.phase != Phase.Bidding || g.bidFace == 0) revert BadState();
@@ -95,7 +120,7 @@ contract HushDice is ZamaEthereumConfig {
         euint8 count = FHE.asEuint8(0);
         euint8 one = FHE.asEuint8(1);
         euint8 zero = FHE.asEuint8(0);
-        for (uint8 p = 0; p < 2; p++) {
+        for (uint8 p = 0; p < g.seats; p++) {
             for (uint8 i = 0; i < g.diceLeft[p]; i++) {
                 euint8 d = dice[id][g.round][p][i];
                 ebool hit = FHE.eq(d, g.bidFace);
@@ -138,15 +163,16 @@ contract HushDice is ZamaEthereumConfig {
     function getGame(uint256 id)
         external
         view
-        returns (address[2] memory players, uint8[2] memory diceLeft, Phase phase, uint8 turn, uint8 bidQty, uint8 bidFace,
-            uint32 round, uint64 deadline, uint8 winner)
+        returns (address[MAX_SEATS] memory players, uint8[MAX_SEATS] memory diceLeft, uint8 seats, uint8 joined, Phase phase,
+            uint8 turn, uint8 bidQty, uint8 bidFace, uint8 bidder, uint32 round, uint64 deadline, uint8 winner)
     {
         Game storage g = games[id];
-        return (g.players, g.diceLeft, g.phase, g.turn, g.bidQty, g.bidFace, g.round, g.deadline, g.winner);
+        return (g.players, g.diceLeft, g.seats, g.joined, g.phase, g.turn, g.bidQty, g.bidFace, g.bidder, g.round, g.deadline,
+            g.winner);
     }
 
     /// @notice Encrypted handles of a player's dice in a round. Only that player may decrypt them while the round is open;
-    ///         after the round is settled they are publicly decryptable for audit.
+    ///         after the round ends they are publicly decryptable for audit.
     function getDice(uint256 id, uint32 round, uint8 seat) external view returns (euint8[DICE] memory) {
         return dice[id][round][seat];
     }
@@ -157,9 +183,21 @@ contract HushDice is ZamaEthereumConfig {
 
     // ------------------------------------------------------------------ internal
     function _seat(Game storage g) private view returns (uint8) {
-        if (msg.sender == g.players[0]) return 0;
-        if (msg.sender == g.players[1]) return 1;
+        for (uint8 i = 0; i < g.seats; i++) if (msg.sender == g.players[i] && g.diceLeft[i] > 0) return i;
         revert NotPlayer();
+    }
+
+    function _diceInPlay(Game storage g) private view returns (uint8 n) {
+        for (uint8 i = 0; i < g.seats; i++) n += g.diceLeft[i];
+    }
+
+    /// Next seat after `from` that still has dice.
+    function _next(Game storage g, uint8 from) private view returns (uint8) {
+        for (uint8 k = 1; k <= g.seats; k++) {
+            uint8 s = (from + k) % g.seats;
+            if (g.diceLeft[s] > 0) return s;
+        }
+        return from;
     }
 
     /// Standard Liar's Dice raise with wild 1s: a bid on 1s counts double, so n ones beats any bid of up to 2n-1 of another face.
@@ -167,6 +205,12 @@ contract HushDice is ZamaEthereumConfig {
         uint16 v0 = f0 == 1 ? uint16(q0) * 2 * 7 + 7 : uint16(q0) * 7 + f0;
         uint16 v1 = f1 == 1 ? uint16(q1) * 2 * 7 + 7 : uint16(q1) * 7 + f1;
         return v1 > v0;
+    }
+
+    function _start(uint256 id) private {
+        Game storage g = games[id];
+        for (uint8 i = 0; i < g.seats; i++) g.diceLeft[i] = DICE;
+        _newRound(id, 0);
     }
 
     function _newRound(uint256 id, uint8 starter) private {
@@ -177,7 +221,7 @@ contract HushDice is ZamaEthereumConfig {
         g.phase = Phase.Bidding;
         g.turn = starter;
         g.deadline = uint64(block.timestamp) + TURN_SECONDS;
-        for (uint8 p = 0; p < 2; p++) {
+        for (uint8 p = 0; p < g.seats; p++) {
             for (uint8 i = 0; i < g.diceLeft[p]; i++) {
                 // 1..6 from 16 random bits: bias 4/65536 per face (Zama docs: an upper bound must be a power of two)
                 euint8 d = FHE.add(FHE.asEuint8(FHE.rem(FHE.randEuint16(), 6)), uint8(1));
@@ -186,24 +230,29 @@ contract HushDice is ZamaEthereumConfig {
                 dice[id][g.round][p][i] = d;
             }
         }
-        emit Rolled(id, g.round, g.diceLeft[0], g.diceLeft[1]);
+        emit Rolled(id, g.round, g.diceLeft);
     }
 
     function _endRound(uint256 id, uint8 loser) private {
         Game storage g = games[id];
         // the round is over: its dice become publicly decryptable so anyone can recompute the verdict
-        for (uint8 p = 0; p < 2; p++) {
+        for (uint8 p = 0; p < g.seats; p++) {
             for (uint8 i = 0; i < g.diceLeft[p]; i++) {
                 FHE.makePubliclyDecryptable(dice[id][g.round][p][i]);
             }
         }
         g.diceLeft[loser] -= 1;
-        if (g.diceLeft[loser] == 0) {
+        uint8 alive;
+        uint8 last;
+        for (uint8 i = 0; i < g.seats; i++) if (g.diceLeft[i] > 0) { alive++; last = i; }
+        if (alive == 1) {
             g.phase = Phase.Over;
-            g.winner = 1 - loser;
-            emit GameOver(id, 1 - loser);
+            g.winner = last;
+            wins[g.players[last]] += 1;
+            emit GameOver(id, last, g.players[last]);
             return;
         }
-        _newRound(id, loser); // the loser starts the next round
+        // the loser starts the next round; if they are out, the next player with dice does
+        _newRound(id, g.diceLeft[loser] > 0 ? loser : _next(g, loser));
     }
 }

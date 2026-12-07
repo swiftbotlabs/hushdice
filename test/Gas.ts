@@ -1,17 +1,20 @@
 import { ethers, fhevm } from "hardhat";
 describe("HushDice gas (mock)", function () {
-  it("prints gas per action", async function () {
+  it("prints gas per action at 2 and 4 seats", async function () {
     if (!fhevm.isMock) this.skip();
-    const [a, b] = await ethers.getSigners();
+    const s = await ethers.getSigners();
     const c: any = await (await ethers.getContractFactory("HushDice")).deploy();
     const g = async (p: any) => Number((await (await p).wait()).gasUsed);
     const out: Record<string, number> = {};
-    out.create = await g(c.connect(a).create());
-    out["join (rolls 10 encrypted dice)"] = await g(c.connect(b).join(1));
-    out.bid = await g(c.connect(a).bid(1, 2, 6));
-    out["callLiar (encrypted count over 10 dice)"] = await g(c.connect(b).callLiar(1));
-    const h = await c.getVerdict(1); const r = await fhevm.publicDecrypt([h]);
-    out["settle (KMS proof check, next round rolls 9 dice)"] = await g(c.settle(1, r.abiEncodedClearValues, r.decryptionProof));
+    for (const n of [2, 4]) {
+      out[`create (${n} seats)`] = await g(c.connect(s[0]).create(n));
+      const id = await c.gameCount();
+      for (let i = 1; i < n; i++) out[i === n - 1 ? `last join (rolls ${n * 5} encrypted dice)` : `join seat ${i}`] = await g(c.connect(s[i]).join(id));
+      out[`bid (${n})`] = await g(c.connect(s[0]).bid(id, 2, 6));
+      out[`callLiar (encrypted count over ${n * 5} dice)`] = await g(c.connect(s[1]).callLiar(id));
+      const h = await c.getVerdict(id); const r = await fhevm.publicDecrypt([h]);
+      out[`settle (KMS proof check, next roll of ${n * 5 - 1} dice)`] = await g(c.settle(id, r.abiEncodedClearValues, r.decryptionProof));
+    }
     console.log(JSON.stringify(out, null, 1));
   });
 });
