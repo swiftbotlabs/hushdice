@@ -8,9 +8,10 @@ After=network-online.target
 WorkingDirectory=/data/zama-s5/hushdice
 EnvironmentFile=/home/agent/agent/secrets/hushdice_bot%i.env
 Environment=BOT_INDEX=%i
-Environment=SEPOLIA_RPC_URL=https://sepolia.gateway.tenderly.co
-Environment=SEPOLIA_RPC_URLS=https://ethereum-sepolia-rpc.publicnode.com,https://1rpc.io/sepolia
-Environment=HUSHDICE_ADDRESS=REPLACE_WITH_V2_ADDRESS
+Environment="NODE_OPTIONS=--dns-result-order=ipv4first"
+Environment=SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
+Environment=SEPOLIA_RPC_URLS=https://sepolia.gateway.tenderly.co,https://1rpc.io/sepolia
+Environment=HUSHDICE_ADDRESS=0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23
 ExecStart=/usr/bin/node bot/bot.mjs
 Restart=on-failure
 RestartSec=20
