@@ -102,3 +102,8 @@ footer{margin-top:40px;font-size:14px;color:var(--mut)}
 .chips{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px;font-size:15px}
 .chips[hidden],.stakeline[hidden]{display:none}
 .stakeline{text-align:center;padding:4px 6px 0}
+.sdhead{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.sdnav{display:flex;gap:8px}.sdnav[hidden]{display:none}
+.die{display:inline-block;vertical-align:middle}
+#sdBid .die,.history .die{width:26px;height:26px;border-radius:6px;box-shadow:0 2px 0 #b9ab8c;margin:0 2px}
+.ok{color:var(--ok);font-weight:700}

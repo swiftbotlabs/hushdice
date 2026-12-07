@@ -52,7 +52,17 @@ let shotN = 0;
     await pg.waitForTimeout(2500);
     const bidline = await text("#bidline"), status = await text("#status"), tno = await text("#tableNo");
     if (bidline !== lastBid) { log(`${tno} | ${bidline} | ${status}`); lastBid = bidline; }
-    if (/wins the game|win the game/.test(bidline)) { await pg.waitForTimeout(8000); await shot("game-over"); log("GAME OVER"); break; }
+    if (/wins the game|win the game/.test(bidline)) {
+      log("GAME OVER");
+      // the game-ending call has a showdown too: wait for its dice to be decrypted and recounted (the decryption network can take ~2 min)
+      const t1 = Date.now();
+      while (Date.now() - t1 < 300000 && !/That was the last call[\s\S]*(matches|does not match)/.test(await text("#showdown"))) await pg.waitForTimeout(3000);
+      const sdx = await text("#showdown");
+      if (/That was the last call/.test(sdx)) { log(`showdown: ${sdx}`); if (/does not match/.test(sdx)) log("MISMATCH between recount and contract verdict"); }
+      else log(`final showdown NOT shown after ${Math.round((Date.now() - t1) / 1000)} s: ${sdx.slice(0, 200)}`);
+      await shot("game-over");
+      break;
+    }
     const sd = await text("#sdTitle");
     if (sd && !shotsFor.has(sd) && /matches|does not match|ran out of time/.test(await text("#showdown"))) {
       shotsFor.add(sd); log(`showdown: ${await text("#showdown")}`); await shot("showdown");
@@ -63,14 +73,16 @@ let shotN = 0;
       const r = (await text("#tableNo")) + (await text("#bidline")).slice(0, 0);
       if (!rounds.has(r + bidline) && mine) { rounds.add(r + bidline); await shot("my-turn"); }
       const hasBid = !/No bid yet/.test(bidline);
-      if (hasBid && Math.random() < 0.38) { log("click Liar!"); await pg.click("#liar"); }
+      try {
+      if (hasBid && Math.random() < 0.38) { log("click Liar!"); await pg.click("#liar", { timeout: 8000 }); }
       else {
         const faces = await pg.locator("#faces [data-face]:not([disabled])").all();
-        if (!faces.length) { log("no legal raise: Liar!"); await pg.click("#liar"); continue; }
-        await faces[Math.floor(Math.random() * faces.length)].click();
+        if (!faces.length) { log("no legal raise: Liar!"); await pg.click("#liar", { timeout: 8000 }); continue; }
+        await faces[Math.floor(Math.random() * faces.length)].click({ timeout: 8000 });
         if (Math.random() < 0.3 && await pg.locator("#qPlus").isEnabled()) await pg.click("#qPlus");
-        log(`click ${await text("#bid")}`); await pg.click("#bid");
+        log(`click ${await text("#bid")}`); await pg.click("#bid", { timeout: 8000 });
       }
+      } catch (e) { log(`control not ready (${String(e.message || e).split("\n")[0].slice(0, 80)}); re-reading`); }
       await pg.waitForTimeout(4000);
     }
   }

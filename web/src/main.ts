@@ -244,37 +244,76 @@ async function settle() {
 
 // ---------------------------------------------------------------------------------------------------------------- showdown
 // After a round ends its dice are publicly decryptable: decrypt every hand, recount the bid, compare with the contract's verdict.
+// The decryption network can take from a few seconds to two minutes to answer (measured 12-07: 4 s to 115 s for the same kind of
+// request), so the showdown never blocks the table: it runs on its own, asks for all hands in ONE request, shows how long it has
+// waited, gives up on a request after 60 s and tries again, and keeps every decrypted round so going back to it is instant.
 let shownRound = "";
+let selectedRound: number | null = null; // null = follow the latest finished round
+let sdBusy = "";
+const handCache = new Map<string, number[][]>();
+const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<T>((_, j) => setTimeout(() => j(new Error(`no answer in ${ms / 1000} s`)), ms))]);
+
+async function roundHands(round: number, counts: number[], seats: number, onWait: (s: string) => void): Promise<number[][]> {
+  const key = `${gameId}:${round}`;
+  const hit = handCache.get(key);
+  if (hit) return hit;
+  const per: string[][] = [];
+  for (let s = 0; s < seats; s++) per.push(counts[s] ? ((await cr.getDice(gameId, round, s)) as string[]).slice(0, counts[s]) : []);
+  const all = per.flat();
+  const f = await fhe();
+  const t0 = Date.now();
+  const tick = setInterval(() => onWait(`Decrypting the round's dice (public now)… ${Math.round((Date.now() - t0) / 1000)} s. The decryption network can take a minute or two.`), 1000);
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const r = await withTimeout(f.publicDecrypt(all), 60000);
+        const v = r.clearValues as Record<string, unknown>;
+        const hands = per.map((hs) => hs.map((h) => Number(v[h])));
+        handCache.set(key, hands);
+        return hands;
+      } catch (e) {
+        if (attempt >= 4) throw e;
+        log(`Showdown round ${round}: ${errText(e)}; asking again`);
+      }
+    }
+  } finally { clearInterval(tick); }
+}
+
 async function showdown(force = false) {
+  if (!g) return;
   const logs = await tableLogs(gameId);
   const ends = logs.filter((l) => l.name === "Settled" || l.name === "TimedOut");
   if (!ends.length) { $("showdown").hidden = true; return; }
-  const end = ends[ends.length - 1];
-  const round = Number(end.args.round);
+  const endRounds = ends.map((e) => Number(e.args.round));
+  if (selectedRound === endRounds[endRounds.length - 1]) selectedRound = null; // back on the newest round: follow along again
+  const round = selectedRound !== null && endRounds.includes(selectedRound) ? selectedRound : endRounds[endRounds.length - 1];
+  const end = ends[endRounds.lastIndexOf(round)];
   const key = `${gameId}:${round}`;
-  if (shownRound === key && !force) return;
-  shownRound = key;
+  if ((shownRound === key && !force) || sdBusy === key) return;
   const rolled = logs.find((l) => l.name === "Rolled" && Number(l.args.round) === round);
   const bids = logs.filter((l) => l.name === "Bid" && Number(l.args.round) === round);
-  if (!rolled || !g) return;
+  if (!rolled) return;
   const counts: number[] = Array.from(rolled.args.diceLeft as bigint[]).map(Number);
+  const pos = endRounds.indexOf(round);
   $("showdown").hidden = false;
   $("sdTitle").textContent = `Round ${round}: the cups come up`;
-  $("sdHands").innerHTML = '<div class="mut small">Decrypting the round\'s dice (public now)…</div>';
-  const hands: number[][] = [];
+  $<HTMLButtonElement>("sdPrev").disabled = pos <= 0;
+  $<HTMLButtonElement>("sdNext").disabled = pos >= endRounds.length - 1;
+  $("sdPrev").dataset.round = String(endRounds[pos - 1] ?? "");
+  $("sdNext").dataset.round = String(endRounds[pos + 1] ?? "");
+  $("sdNav").hidden = endRounds.length < 2;
+  $("sdBid").innerHTML = ""; $("sdVerdict").textContent = ""; $("sdProof").innerHTML = "";
+  $("sdHands").innerHTML = '<div class="mut small" id="sdWait">Decrypting the round\'s dice (public now)…</div>';
+  sdBusy = key;
+  let hands: number[][];
   try {
-    const f = await fhe();
-    for (let s = 0; s < g.seats; s++) {
-      if (!counts[s]) { hands.push([]); continue; }
-      const hs: string[] = (await cr.getDice(gameId, round, s)).slice(0, counts[s]);
-      const r = await f.publicDecrypt(hs);
-      hands.push(hs.map((h) => Number((r.clearValues as Record<string, unknown>)[h])));
-    }
+    hands = await roundHands(round, counts, g.seats, (m) => { if (sdBusy === key) { const w = document.getElementById("sdWait"); if (w) w.textContent = m; } });
   } catch (e) {
-    shownRound = ""; // try again on the next refresh
-    $("sdHands").innerHTML = `<div class="mut small">The decryption network has not answered yet (${errText(e)}). Trying again in a few seconds.</div>`;
-    return;
+    if (sdBusy === key) { sdBusy = ""; $("sdHands").innerHTML = `<div class="mut small">The decryption network has not answered (${errText(e)}). Trying again shortly.</div>`; }
+    return; // shownRound stays unset: the next refresh tries again
   }
+  if (sdBusy !== key) return; // the viewer moved to another round or table meanwhile
+  sdBusy = ""; shownRound = key;
   const last = bids[bids.length - 1]?.args;
   const face = last ? Number(last.face) : 0, qty = last ? Number(last.qty) : 0;
   const hit = (d: number) => face > 0 && (d === face || (face !== 1 && d === 1));
@@ -289,12 +328,23 @@ async function showdown(force = false) {
   }
   const right = count >= qty;
   const called = logs.find((l) => l.name === "Called" && Number(l.args.round) === round);
+  const over = logs.find((l) => l.name === "GameOver");
+  const final = over && over.tx === end.tx;
   $("sdBid").innerHTML = `${nameOf(Number(bids[bids.length - 1].args.player))} bid at least ${plural(qty, face)}. ${called ? nameOf(Number(called.args.caller)) : "Someone"} called liar. The table held <b>${count}</b>.`;
   $("sdVerdict").className = `verdict ${end.args.bidWasRight ? "right" : "wrong"}`;
-  $("sdVerdict").textContent = `${end.args.bidWasRight ? "The bid was good" : "The bid was a bluff"}: ${nameOf(Number(end.args.loser))} loses a die.`;
+  $("sdVerdict").textContent = `${end.args.bidWasRight ? "The bid was good" : "The bid was a bluff"}: ${nameOf(Number(end.args.loser))} loses a die.` +
+    (final ? ` That was the last call: ${nameOf(Number(over!.args.winner))} ${nameOf(Number(over!.args.winner)) === "You" ? "win" : "wins"} the game.` : "");
   $("sdProof").innerHTML = `The contract counted while every die was encrypted and only opened the yes-or-no answer, signed by the decryption network and checked on chain
     (<a href="${ETHERSCAN}/tx/${end.tx}" target="_blank" rel="noopener">settle transaction</a>). Recount from the dice above: ${right === end.args.bidWasRight ? '<span class="ok">matches</span>' : '<b>does not match</b>'}.`;
-  sfx(end.args.bidWasRight ? "hurt" : "win");
+  if (!force) sfx(end.args.bidWasRight ? "hurt" : "win");
+}
+function pickRound(r: number) {
+  // the newest finished round means "follow along"; any older one pins the view to that round
+  selectedRound = r; shownRound = ""; sdBusy = "";
+  $("sdTitle").textContent = `Round ${r}: the cups come up`;
+  $("sdBid").innerHTML = ""; $("sdVerdict").textContent = ""; $("sdProof").innerHTML = "";
+  $("sdHands").innerHTML = '<div class="mut small" id="sdWait">Decrypting the round\'s dice (public now)…</div>';
+  showdown(true).catch((e) => log(`Showdown: ${errText(e)}`));
 }
 
 // ---------------------------------------------------------------------------------------------------------------- render
@@ -388,7 +438,7 @@ async function refresh() {
     potClear = { id: String(gameId), v: await decryptMine(stakeInfo.pot, HUSHDICE_ADDRESS).catch(() => NaN) };
   render();
   await history();
-  if (g.round > 1 || g.phase === 3) await showdown();
+  if (g.round > 1 || g.phase === 3) showdown().catch((e) => log(`Showdown: ${errText(e)}`));
   // play: decrypt my dice as soon as a round starts (a game key signs silently; a browser wallet asks once per round)
   if (seat >= 0 && g.phase === 1 && g.diceLeft[seat] > 0 && mode === "key" && myDice?.key !== `${gameId}:${g.round}`) await revealMine();
   // nobody waits on a call: a seated player's page settles it automatically with a game key
@@ -396,7 +446,7 @@ async function refresh() {
 }
 
 async function openTable(id: bigint) {
-  gameId = id; g = null; myDice = null; shownRound = ""; lastRoundSeen = "";
+  gameId = id; g = null; myDice = null; shownRound = ""; sdBusy = ""; selectedRound = null; lastRoundSeen = "";
   $<HTMLInputElement>("gid").value = String(id);
   history_replace(id);
   await refresh();
@@ -435,6 +485,8 @@ on("timeout", async () => { await send("Claim the timeout", () => cw!.claimTimeo
 on("bid", async () => { sfx("click"); await send(`Bid ${chosenQty} × ${chosenFace}`, () => cw!.bid(gameId, chosenQty, chosenFace)); });
 on("liar", async () => { sfx("star"); await send("Liar!", () => cw!.callLiar(gameId)); });
 on("go", async () => { await openTable(BigInt($<HTMLInputElement>("gid").value || "0")); });
+$("sdPrev").addEventListener("click", () => { const r = Number($("sdPrev").dataset.round); if (r) pickRound(r); });
+$("sdNext").addEventListener("click", () => { const r = Number($("sdNext").dataset.round); if (r) pickRound(r); });
 $("diceMe").addEventListener("click", () => { revealMine().catch((e) => toast(errText(e))); });
 $("qMinus").addEventListener("click", () => { chosenQty--; render(); });
 $("qPlus").addEventListener("click", () => { chosenQty++; render(); });
