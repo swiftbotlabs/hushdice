@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {FHE, euint8, ebool} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, euint8, euint64, ebool} from "@fhevm/solidity/lib/FHE.sol";
+import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 
 /// @title HushDice: Liar's Dice for 2 to 4 players where the dice stay encrypted and the contract settles every call itself
@@ -12,6 +13,10 @@ import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 ///         cleartext: nobody has to reveal a hand, so a losing player can't stall. A player who lets the turn time run out loses
 ///         the round (anyone can claim it). After a round ends its dice become publicly decryptable, so anyone can recompute
 ///         the verdict. Last player with dice wins.
+///         Optional stakes in HushChips (ERC-7984): when a staked game starts, each seat's stake is pulled as an encrypted
+///         transfer. A confidential transfer that the balance can't cover moves 0 instead of reverting, so whether a seat really paid
+///         is itself encrypted (`paid`). At the end the winner takes the encrypted pot if they paid; if they did not, every seat gets
+///         back exactly what it put in. Nobody learns anyone's balance, or who was short.
 /// @dev    Not audited. HCU budget at 4 players (20 dice): a roll is ~0.7M HCU per die (randEuint16 + rem + add), a call ~0.28M
 ///         per die, all independent per die except the running count (depth ~1.9M), inside the 20M / 5M per-transaction limits.
 contract HushDice is ZamaEthereumConfig {
@@ -36,6 +41,8 @@ contract HushDice is ZamaEthereumConfig {
         uint64 deadline;
         ebool verdict; // true = the bid was right (the caller loses a die)
         uint8 winner;
+        uint64 stake; // chips per seat, 0 = a free table
+        euint64 pot; // encrypted sum of what the seats really paid
     }
 
     uint256 public gameCount;
@@ -44,8 +51,17 @@ contract HushDice is ZamaEthereumConfig {
     mapping(uint256 => mapping(uint32 => mapping(uint8 => euint8[DICE]))) private dice;
     /// @notice Games won per address (public leaderboard).
     mapping(address => uint32) public wins;
+    /// @notice The chips used for stakes (ERC-7984).
+    IERC7984 public immutable chips;
+    // what each seat really paid in (encrypted; 0 if its balance could not cover the stake)
+    mapping(uint256 => euint64[MAX_SEATS]) private paidIn;
 
-    event GameCreated(uint256 indexed id, address indexed host, uint8 seats);
+    constructor(IERC7984 chips_) {
+        chips = chips_;
+    }
+
+    event GameCreated(uint256 indexed id, address indexed host, uint8 seats, uint64 stake);
+    event PotPaid(uint256 indexed id, bytes32 potHandle);
     event Joined(uint256 indexed id, address indexed player, uint8 seat);
     event Rolled(uint256 indexed id, uint32 round, uint8[MAX_SEATS] diceLeft);
     event Bid(uint256 indexed id, uint32 round, uint8 player, uint8 qty, uint8 face);
@@ -61,15 +77,17 @@ contract HushDice is ZamaEthereumConfig {
     error TooEarly();
     error BadSeats();
 
-    /// @notice Open a table for `seats` players (2..4). The host takes seat 0.
-    function create(uint8 seats) external returns (uint256 id) {
+    /// @notice Open a table for `seats` players (2..4) and a stake in chips per seat (0 = free). The host takes seat 0.
+    ///         For a staked table every player first makes this contract an operator of their chips (`chips.setOperator`).
+    function create(uint8 seats, uint64 stake) external returns (uint256 id) {
         if (seats < 2 || seats > MAX_SEATS) revert BadSeats();
         id = ++gameCount;
         Game storage g = games[id];
         g.seats = seats;
+        g.stake = stake;
         g.players[0] = msg.sender;
         g.joined = 1;
-        emit GameCreated(id, msg.sender, seats);
+        emit GameCreated(id, msg.sender, seats, stake);
         emit Joined(id, msg.sender, 0);
     }
 
@@ -171,6 +189,11 @@ contract HushDice is ZamaEthereumConfig {
             g.winner);
     }
 
+    /// @notice Stake per seat and the encrypted pot (each seated player may decrypt the pot).
+    function getStake(uint256 id) external view returns (uint64 stake, euint64 pot) {
+        return (games[id].stake, games[id].pot);
+    }
+
     /// @notice Encrypted handles of a player's dice in a round. Only that player may decrypt them while the round is open;
     ///         after the round ends they are publicly decryptable for audit.
     function getDice(uint256 id, uint32 round, uint8 seat) external view returns (euint8[DICE] memory) {
@@ -210,7 +233,38 @@ contract HushDice is ZamaEthereumConfig {
     function _start(uint256 id) private {
         Game storage g = games[id];
         for (uint8 i = 0; i < g.seats; i++) g.diceLeft[i] = DICE;
+        if (g.stake > 0) _collect(id);
         _newRound(id, 0);
+    }
+
+    /// Pull every seat's stake. A confidential transfer moves 0 when the balance is short, so what was paid stays encrypted.
+    function _collect(uint256 id) private {
+        Game storage g = games[id];
+        euint64 pot = FHE.asEuint64(0);
+        for (uint8 i = 0; i < g.seats; i++) {
+            euint64 amount = FHE.asEuint64(g.stake);
+            FHE.allowTransient(amount, address(chips));
+            euint64 got = chips.confidentialTransferFrom(g.players[i], address(this), amount);
+            FHE.allowThis(got);
+            paidIn[id][i] = got;
+            pot = FHE.add(pot, got);
+        }
+        FHE.allowThis(pot);
+        for (uint8 i = 0; i < g.seats; i++) FHE.allow(pot, g.players[i]);
+        g.pot = pot;
+    }
+
+    /// The winner takes the pot if they paid their stake in full; otherwise every seat gets back exactly what it paid.
+    function _payout(uint256 id, uint8 w) private {
+        Game storage g = games[id];
+        ebool winnerPaid = FHE.eq(paidIn[id][w], g.stake);
+        euint64 zero = FHE.asEuint64(0);
+        for (uint8 i = 0; i < g.seats; i++) {
+            euint64 amount = FHE.select(winnerPaid, i == w ? g.pot : zero, paidIn[id][i]);
+            FHE.allowTransient(amount, address(chips));
+            chips.confidentialTransfer(g.players[i], amount);
+        }
+        emit PotPaid(id, FHE.toBytes32(g.pot));
     }
 
     function _newRound(uint256 id, uint8 starter) private {
@@ -250,6 +304,7 @@ contract HushDice is ZamaEthereumConfig {
             g.winner = last;
             wins[g.players[last]] += 1;
             emit GameOver(id, last, g.players[last]);
+            if (g.stake > 0) _payout(id, last);
             return;
         }
         // the loser starts the next round; if they are out, the next player with dice does

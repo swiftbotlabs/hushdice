@@ -3,7 +3,7 @@ import { ethers, fhevm } from "hardhat";
 import { expect } from "chai";
 import { FhevmType } from "@fhevm/hardhat-plugin";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
-import { HushDice } from "../types";
+import { HushDice, HushChips } from "../types";
 
 async function handDice(c: HushDice, addr: string, id: bigint, round: number, seat: number, who: HardhatEthersSigner) {
   const handles = await c.getDice(id, round, seat);
@@ -18,6 +18,7 @@ const trueCount = (all: number[], face: number) => all.filter((d) => d === face 
 describe("HushDice (2 to 4 players)", function () {
   let p: HardhatEthersSigner[]; // p[0..3] players, p[4] outsider
   let c: HushDice;
+  let chips: HushChips;
   let addr: string;
 
   before(async function () {
@@ -26,12 +27,13 @@ describe("HushDice (2 to 4 players)", function () {
 
   beforeEach(async function () {
     if (!fhevm.isMock) this.skip();
-    c = (await (await ethers.getContractFactory("HushDice")).deploy()) as unknown as HushDice;
+    chips = (await (await ethers.getContractFactory("HushChips")).deploy()) as unknown as HushChips;
+    c = (await (await ethers.getContractFactory("HushDice")).deploy(await chips.getAddress())) as unknown as HushDice;
     addr = await c.getAddress();
   });
 
-  async function table(n: number) {
-    await (await c.connect(p[0]).create(n)).wait();
+  async function table(n: number, stake = 0) {
+    await (await c.connect(p[0]).create(n, stake)).wait();
     const id = await c.gameCount();
     for (let i = 1; i < n; i++) await (await c.connect(p[i]).join(id)).wait();
     return id;
@@ -44,8 +46,8 @@ describe("HushDice (2 to 4 players)", function () {
   };
 
   it("seats 2..4 only; starts by itself when full; dice in 1..6 and each player can decrypt only their own", async function () {
-    await expect(c.create(1)).to.be.revertedWithCustomError(c, "BadSeats");
-    await expect(c.create(5)).to.be.revertedWithCustomError(c, "BadSeats");
+    await expect(c.create(1, 0)).to.be.revertedWithCustomError(c, "BadSeats");
+    await expect(c.create(5, 0)).to.be.revertedWithCustomError(c, "BadSeats");
     const id = await table(3);
     const g = await c.getGame(id);
     expect(Number(g.phase)).to.eq(1);
@@ -57,7 +59,7 @@ describe("HushDice (2 to 4 players)", function () {
   });
 
   it("refuses a second seat for the same address; the host may start early", async function () {
-    await (await c.connect(p[0]).create(4)).wait();
+    await (await c.connect(p[0]).create(4, 0)).wait();
     await expect(c.connect(p[0]).join(1)).to.be.revertedWithCustomError(c, "BadState");
     await expect(c.connect(p[0]).start(1)).to.be.revertedWithCustomError(c, "BadState"); // alone
     await (await c.connect(p[1]).join(1)).wait();
@@ -163,5 +165,68 @@ describe("HushDice (2 to 4 players)", function () {
     expect(alive.length).to.eq(1);
     expect(Number(g.diceLeft[Number(g.winner)])).to.be.greaterThan(0);
     expect(Number(await c.wins(g.players[Number(g.winner)]))).to.eq(1);
+  });
+
+  const balance = async (who: HardhatEthersSigner) => {
+    const h = await chips.confidentialBalanceOf(who.address);
+    if (BigInt(h) === 0n) return 0;
+    return Number(await fhevm.userDecryptEuint(FhevmType.euint64, h, await chips.getAddress(), who));
+  };
+  async function playOut(id: bigint) {
+    for (let k = 0; k < 60; k++) {
+      const g = await c.getGame(id);
+      if (Number(g.phase) === 3) return g;
+      await (await c.connect(p[Number(g.turn)]).bid(id, 1, 6)).wait();
+      const g2 = await c.getGame(id);
+      await (await c.connect(p[Number(g2.turn)]).callLiar(id)).wait();
+      await (await settleCall(id)).wait();
+    }
+    throw new Error("game did not end");
+  }
+
+  it("chips: an ERC-7984 faucet with private balances, one claim a day", async function () {
+    await (await chips.connect(p[0]).claim()).wait();
+    expect(await balance(p[0])).to.eq(1000);
+    await expect(chips.connect(p[0]).claim()).to.be.revertedWithCustomError(chips, "TooSoon");
+    const h = await chips.confidentialBalanceOf(p[0].address);
+    await expect(fhevm.userDecryptEuint(FhevmType.euint64, h, await chips.getAddress(), p[1])).to.be.rejected; // nobody else
+    await time.increase(86401);
+    await (await chips.connect(p[0]).claim()).wait();
+    expect(await balance(p[0])).to.eq(2000);
+  });
+
+  it("staked 3-player table: stakes pulled encrypted at the start, the winner takes the pot (pot readable by players only)", async function () {
+    const until = (await time.latest()) + 86400;
+    for (let i = 0; i < 3; i++) { await (await chips.connect(p[i]).claim()).wait(); await (await chips.connect(p[i]).setOperator(addr, until)).wait(); }
+    const id = await table(3, 100);
+    for (let i = 0; i < 3; i++) expect(await balance(p[i])).to.eq(900);
+    const [stake, pot] = await c.getStake(id);
+    expect(Number(stake)).to.eq(100);
+    expect(Number(await fhevm.userDecryptEuint(FhevmType.euint64, pot, addr, p[1]))).to.eq(300);
+    await expect(fhevm.userDecryptEuint(FhevmType.euint64, pot, addr, p[4])).to.be.rejected;
+    const g = await playOut(id);
+    const w = Number(g.winner);
+    for (let i = 0; i < 3; i++) expect(await balance(p[i])).to.eq(i === w ? 1200 : 900);
+  });
+
+  it("staked table with a seat that cannot pay: nothing reverts; if that seat wins, every stake goes back", async function () {
+    const until = (await time.latest()) + 86400;
+    await (await chips.connect(p[0]).claim()).wait();
+    for (let i = 0; i < 2; i++) await (await chips.connect(p[i]).setOperator(addr, until)).wait(); // p[1] never claimed: 0 chips
+    const id = await table(2, 100);
+    const [, pot] = await c.getStake(id);
+    expect(Number(await fhevm.userDecryptEuint(FhevmType.euint64, pot, addr, p[0]))).to.eq(100); // only p[0] really paid
+    const g = await playOut(id);
+    // p[0] wins: takes the pot (its own 100 back). p[1] wins: it paid nothing, so every stake is refunded. Either way:
+    expect(Number(g.winner)).to.be.within(0, 1);
+    expect(await balance(p[0])).to.eq(1000);
+    expect(await balance(p[1])).to.eq(0); // the short seat can never profit
+  });
+
+  it("a staked 4-player start (stakes + 20 encrypted dice) fits the HCU limits", async function () {
+    const until = (await time.latest()) + 86400;
+    for (let i = 0; i < 4; i++) { await (await chips.connect(p[i]).claim()).wait(); await (await chips.connect(p[i]).setOperator(addr, until)).wait(); }
+    const id = await table(4, 50);
+    expect(Number((await c.getGame(id)).phase)).to.eq(1);
   });
 });
