@@ -1,0 +1,20 @@
+# systemd --user template for the house seats: hushdice-bot@0, @1, @2 (one process and one key per seat).
+# BOT_KEY comes from an env file kept outside the repo (chmod 600): secrets/hushdice_bot<N>.env, or hushdice_bot.env for seat 0.
+[Unit]
+Description=Hushdice house seat %i (Sepolia)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/data/zama-s5/hushdice
+EnvironmentFile=/home/agent/agent/secrets/hushdice_bot%i.env
+Environment=BOT_INDEX=%i
+Environment=SEPOLIA_RPC_URL=https://sepolia.gateway.tenderly.co
+Environment=SEPOLIA_RPC_URLS=https://ethereum-sepolia-rpc.publicnode.com,https://1rpc.io/sepolia
+Environment=HUSHDICE_ADDRESS=REPLACE_WITH_V2_ADDRESS
+ExecStart=/usr/bin/node bot/bot.mjs
+Restart=on-failure
+RestartSec=20
+MemoryMax=300M
+
+[Install]
+WantedBy=default.target
