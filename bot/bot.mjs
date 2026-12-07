@@ -27,21 +27,28 @@ const ABI = [
 ];
 
 const value = (q, f) => (f === 1 ? q * 14 + 7 : q * 7 + f);
-export function decide(myDice, oppCount, bidQty, bidFace) {
+export function decide(myDice, oppCount, bidQty, bidFace, rnd = Math.random) {
   const have = (f) => myDice.filter((d) => d === f || (f !== 1 && d === 1)).length;
   const expect = (f) => have(f) + oppCount * (f === 1 ? 1 / 6 : 1 / 3);
   if (bidFace && bidQty > expect(bidFace) + 1) return { call: true };
-  // raise: own strongest face, lowest quantity that is a legal raise
-  const faces = [2, 3, 4, 5, 6, 1].sort((a, b) => expect(b) - expect(a));
-  for (const f of faces) {
-    for (let q = 1; q <= myDice.length + oppCount; q++) {
-      if (!bidFace || value(q, f) > value(bidQty, bidFace)) {
-        if (q <= Math.max(1, Math.round(expect(f)))) return { bid: [q, f] };
-        break;
-      }
-    }
+  // Candidate raises: for each face, the cheapest legal quantity, and how far it sits above what the bot expects on the table.
+  const options = [];
+  for (const f of [1, 2, 3, 4, 5, 6]) {
+    let q = 1;
+    while (bidFace && value(q, f) <= value(bidQty, bidFace)) q++;
+    const target = Math.round(expect(f));
+    // Opening: start near (not at) the honest count, so the first bids carry information without giving the hand away.
+    if (!bidFace) q = Math.max(1, target - 1 - Math.floor(rnd() * 2));
+    if (q <= myDice.length + oppCount) options.push({ q, f, slack: target - q });
   }
-  return bidFace ? { call: true } : { bid: [1, faces[0]] };
+  const safe = options.filter((o) => o.slack >= 0).sort((a, b) => b.slack - a.slack || b.f - a.f);
+  // About one move in six is a bluff: a raise one over its own estimate on a face it barely holds.
+  if (bidFace && rnd() < 1 / 6) {
+    const bluff = options.filter((o) => o.slack === -1);
+    if (bluff.length) { const o = bluff[Math.floor(rnd() * bluff.length)]; return { bid: [o.q, o.f] }; }
+  }
+  if (safe.length) return { bid: [safe[0].q, safe[0].f] };
+  return bidFace ? { call: true } : { bid: [1, 6] };
 }
 
 if (process.argv.includes("--policy-test")) {
@@ -50,14 +57,14 @@ if (process.argv.includes("--policy-test")) {
     [[2, 3, 4, 5, 2], 5, 6, 6], // a bid of six 6s with none in hand: call
     [[6, 6, 1, 3, 4], 5, 3, 6], // three 6s while holding three (wild 1): raise
   ];
-  for (const c of cases) console.log(JSON.stringify(c), "->", JSON.stringify(decide(...c)));
+  for (const c of cases) console.log(JSON.stringify(c), "->", JSON.stringify(decide(...c, () => 0.5)));
   process.exit(0);
 }
 
 const DRY = process.argv.includes("--dry");
 const { SEPOLIA_RPC_URL, HUSHDICE_ADDRESS } = process.env;
 const BOT_KEY = process.env.BOT_KEY || (DRY ? ethers.Wallet.createRandom().privateKey : "");
-const JOIN_AFTER_S = Number(process.env.JOIN_AFTER_S || 60);
+const JOIN_AFTER_S = Number(process.env.JOIN_AFTER_S || 30);
 if (!BOT_KEY || !SEPOLIA_RPC_URL || !HUSHDICE_ADDRESS) { console.error("set BOT_KEY, SEPOLIA_RPC_URL, HUSHDICE_ADDRESS"); process.exit(2); }
 const { createInstance, SepoliaConfig } = await import("@zama-fhe/relayer-sdk/node");
 // Several public RPCs behind one FallbackProvider (quorum 1): one endpoint dropping connections no longer stops the bot.
@@ -83,6 +90,12 @@ for (let round = 0; !fhe && round < 5; round++) {
 if (!fhe) { console.error("relayer SDK init failed on every RPC"); process.exit(3); }
 const me = wallet.address;
 const log = (m) => console.log(new Date().toISOString(), m);
+// ethers/FallbackProvider errors can carry an empty message (AggregateError of transport failures): name the code and the inner causes.
+const errText = (e) => {
+  const inner = Array.isArray(e?.errors) ? e.errors.map((x) => x?.code || x?.message).filter(Boolean).join(",") : "";
+  return [e?.shortMessage || e?.message || "", e?.code ? `code=${e.code}` : "", e?.name && e.name !== "Error" ? e.name : "", inner ? `inner=${inner}` : ""]
+    .filter(Boolean).join(" ") || String(e);
+};
 
 async function myDice(id, round, seat, n) {
   const handles = (await c.getDice(id, round, seat)).slice(0, n).filter((h) => BigInt(h) !== 0n);
@@ -109,7 +122,7 @@ const act = async (what, fn) => {
   if (DRY) return;
   try { await (await fn()).wait(); if (current) actedOn.set(current.id, current.snap); if (current) reverts.delete(current.id); }
   catch (e) {
-    log(`${what} reverted (${e.shortMessage || e.message}); will re-read`);
+    log(`${what} reverted (${errText(e)}); will re-read`);
     if (current) { const n = (reverts.get(current.id) || 0) + 1; reverts.set(current.id, n); if (n >= 5) { finished.add(current.id); log(`giving up on table ${current.id} after ${n} reverts`); } }
   }
 };
@@ -155,4 +168,4 @@ if (DRY) {
   if (n >= 1) { try { const h = await c.getVerdict(1); const r = await fhe.publicDecrypt([h]); log(`public decrypt of table 1 verdict: ${r.clearValues[h]} (proof ${r.decryptionProof.length} chars)`); } catch (e) { log(`public decrypt probe failed: ${e.message}`); } }
   await step(); process.exit(0);
 }
-for (;;) { try { await step(); } catch (e) { log(`error: ${e.shortMessage || e.message}`); } await new Promise((r) => setTimeout(r, 8000)); }
+for (;;) { try { await step(); } catch (e) { log(`error: ${errText(e)}`); } await new Promise((r) => setTimeout(r, 8000)); }

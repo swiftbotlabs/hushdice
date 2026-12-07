@@ -26,7 +26,7 @@ What is public by design: who bid what and when, how many dice each player has l
 - Web: `web/` (Vite). Connect a wallet on Sepolia, open a table, share its number, both press "Show my dice", bid, call.
   After a round, "Recompute its verdict" decrypts that round's dice (public now) and checks the contract's count.
 - Practice alone: `bot/bot.mjs` is a house player with its own key. It can decrypt only its own dice, exactly like you, so it can't cheat
-  either. It takes an open table only after 60 s (`JOIN_AFTER_S`), so a friend you shared the number with gets the seat first.
+  either. It takes an open table only after 30 s (`JOIN_AFTER_S`), so a friend you shared the number with gets the seat first.
   `node bot/bot.mjs --policy-test` shows its decision rule offline; `--dry` reads the live tables and says what it would do, sending nothing.
   `scripts/vs-bot-sepolia.ts` plays a whole game against it from the command line.
 
