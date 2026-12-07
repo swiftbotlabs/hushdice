@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { ethers, fhevm } from "hardhat";
 describe("HushDice gas (mock)", function () {
   it("prints gas per action at 2 and 4 seats", async function () {
