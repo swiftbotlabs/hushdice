@@ -189,7 +189,10 @@ async function decryptMine(handle: string, contract: string): Promise<number> {
 async function showChips() {
   const ch = await chipsR();
   const h: string = await ch.confidentialBalanceOf(me);
-  $("chipBal").textContent = BigInt(h) === 0n ? "0" : String(await decryptMine(h, chipsAddr));
+  if (BigInt(h) === 0n) { $("chipBal").textContent = "0"; return; }
+  $("chipBal").textContent = "decrypting…";
+  try { $("chipBal").textContent = String(await decryptMine(h, chipsAddr)); }
+  catch (e) { $("chipBal").textContent = "hidden"; throw new Error(`The decryption network did not answer (${errText(e)}). Try again in a minute.`); }
 }
 async function claimChips() {
   const ch = await chipsW();
