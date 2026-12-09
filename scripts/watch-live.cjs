@@ -1,8 +1,8 @@
 // Read-only, no wallet, sends nothing: watch a live table signed out and log every showdown the page shows, in order.
-// Usage: [URL=https://apps.swiftbotlab.workers.dev/hushdice/] TABLE=2 [MINUTES=15] node scripts/watch-live.cjs
+// Usage: [URL=https://hushdice.swiftbotlab.workers.dev/] TABLE=2 [MINUTES=15] node scripts/watch-live.cjs
 // Each line: the round in the title, the bid, what the table held, the verdict. Compare with check-showdown (Earlier/Later) afterwards.
 const { chromium } = require(process.env.PLAYWRIGHT || "/data/motion/node_modules/playwright");
-const URL0 = process.env.URL || "https://apps.swiftbotlab.workers.dev/hushdice/";
+const URL0 = process.env.URL || "https://hushdice.swiftbotlab.workers.dev/";
 const TABLE = process.env.TABLE || "2", MIN = Number(process.env.MINUTES || 15);
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--headless=new", "--no-sandbox"] });

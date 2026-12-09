@@ -1,8 +1,8 @@
 // Read-only check, no wallet, sends nothing: open a finished table signed out and wait until its showdowns recount "matches".
-// Usage: [URL=https://apps.swiftbotlab.workers.dev/hushdice/] TABLE=1 [BACK=2] [SHOT=/path.png] node scripts/check-showdown.cjs
+// Usage: [URL=https://hushdice.swiftbotlab.workers.dev/] TABLE=1 [BACK=2] [SHOT=/path.png] node scripts/check-showdown.cjs
 // Checks the newest finished round (for a finished game: the game-ending call), then BACK earlier rounds via the Earlier button.
 const { chromium } = require(process.env.PLAYWRIGHT || "/data/motion/node_modules/playwright");
-const URL0 = process.env.URL || "https://apps.swiftbotlab.workers.dev/hushdice/";
+const URL0 = process.env.URL || "https://hushdice.swiftbotlab.workers.dev/";
 const TABLE = process.env.TABLE || "1", BACK = Number(process.env.BACK || 2);
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--headless=new", "--no-sandbox"] });
