@@ -85,6 +85,21 @@ const logCache = new Map<string, { to: number; seen: Set<string>; logs: { name: 
 // Public RPCs behind the fallback provider can lag a block or two behind the head they report, so each read re-scans the last
 // RESCAN blocks and de-duplicates by (tx, log index): a log a lagging node missed is picked up on the next read, never lost.
 const RESCAN = 30;
+// Event history needs RPCs that keep old logs: some public nodes prune history after a few days ("pruned history unavailable",
+// found 12-09) and others cap a log read at 50-100 blocks. The fallback provider returns the first error instead of trying the
+// next node, so log reads go through this list one node at a time, archive-capable nodes first, and move on after any error.
+const LOG_RPCS: string[] = ENV.VITE_LOG_RPCS ? String(ENV.VITE_LOG_RPCS).split(",")
+  : ["https://sepolia.gateway.tenderly.co", "https://eth-sepolia.api.onfinality.io/public", ...RPCS];
+const logReaders = [...new Set(LOG_RPCS)].map((u) => new JsonRpcProvider(u, SEPOLIA, { staticNetwork: SEPOLIA }));
+let logPref = 0; // the node that answered last is asked first next time
+async function getLogsAny(filter: Parameters<JsonRpcProvider["getLogs"]>[0]): Promise<Log[]> {
+  let last: unknown;
+  for (let i = 0; i < logReaders.length; i++) {
+    const n = (logPref + i) % logReaders.length;
+    try { const r = await withTimeout(logReaders[n].getLogs(filter), 15000); logPref = n; return r; } catch (e) { last = e; }
+  }
+  throw last;
+}
 async function tableLogs(id: bigint) {
   const k = String(id);
   const entry = logCache.get(k) ?? { to: DEPLOY_BLOCK - 1, logs: [], seen: new Set<string>() };
@@ -92,7 +107,7 @@ async function tableLogs(id: bigint) {
   const start = Math.max(DEPLOY_BLOCK, entry.to + 1 - RESCAN);
   for (let from = start; from <= head; from += 45000) {
     const to = Math.min(head, from + 44999);
-    const raw: Log[] = await reader.getLogs({ address: HUSHDICE_ADDRESS, topics: [null, zeroPadValue(toBeHex(id), 32)], fromBlock: from, toBlock: to });
+    const raw: Log[] = await getLogsAny({ address: HUSHDICE_ADDRESS, topics: [null, zeroPadValue(toBeHex(id), 32)], fromBlock: from, toBlock: to });
     for (const l of raw) {
       const key = `${l.transactionHash}:${l.index}`;
       if (entry.seen.has(key)) continue;
@@ -266,7 +281,7 @@ let liveShownAt = 0;
 const MIN_SHOW = 7000; // a live showdown stays up at least this long before the next finished round replaces it
 let sdBusy = "";
 const handCache = new Map<string, number[][]>();
-const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<T>((_, j) => setTimeout(() => j(new Error(`no answer in ${ms / 1000} s`)), ms))]);
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> { return Promise.race([p, new Promise<T>((_, j) => setTimeout(() => j(new Error(`no answer in ${ms / 1000} s`)), ms))]); }
 
 async function roundHands(round: number, counts: number[], seats: number, onWait: (s: string) => void): Promise<number[][]> {
   const key = `${gameId}:${round}`;
