@@ -6,6 +6,7 @@
 - Contracts (Sepolia): HushDice [`0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23`](https://sepolia.etherscan.io/address/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23), HushChips [`0x7e18602d7c979586795d3a80b1D3A602c8B38C6b`](https://sepolia.etherscan.io/address/0x7e18602d7c979586795d3a80b1D3A602c8B38C6b) (sources on [Sourcify](https://repo.sourcify.dev/11155111/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23))
 - Video pitch: https://youtu.be/NhNMHwCgx_E
 - Proof: a full staked four-player game on Sepolia, 115 transactions, every call recounted in public: [EVIDENCE-table3.md](EVIDENCE-table3.md)
+- A fresh run on 11 Dec 2026 (2 seats, 100-chip stakes, played through the hosted page): [EVIDENCE-table4.md](EVIDENCE-table4.md), every settled call matches the public recount.
 - Tests: 53 on the FHEVM mock (`npx hardhat test`)
 
 > This project is not audited, endorsed or operated by Zama. Use at your own risk.
