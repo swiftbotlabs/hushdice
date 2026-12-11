@@ -4,7 +4,7 @@
 
 - Play: **https://hushdice.swiftbotlab.workers.dev/** (watch any table with no wallet; play with a game key or a browser wallet)
 - Contracts (Sepolia): HushDice [`0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23`](https://sepolia.etherscan.io/address/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23), HushChips [`0x7e18602d7c979586795d3a80b1D3A602c8B38C6b`](https://sepolia.etherscan.io/address/0x7e18602d7c979586795d3a80b1D3A602c8B38C6b) (sources on [Sourcify](https://repo.sourcify.dev/11155111/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23))
-- Video pitch: __VIDEO_URL__
+- Video pitch: https://youtu.be/NhNMHwCgx_E
 
 > This project is not audited, endorsed or operated by Zama. Use at your own risk.
 
