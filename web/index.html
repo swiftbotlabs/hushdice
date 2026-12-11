@@ -21,7 +21,7 @@
   </header>
 
   <div class="table" id="table" hidden>
-    <div class="tabletop"><span class="tableno" id="tableNo"></span><button class="quiet tiny" id="share">Copy invite link</button></div>
+    <div class="tabletop"><span class="tableno"><span id="tableNo"></span> <span class="watchtag" id="watchTag" hidden>Watching</span></span><button class="quiet tiny" id="share">Copy invite link</button></div>
     <div class="stakeline mut small" id="stakeLine" hidden></div>
     <div class="others" id="others"></div>
     <div class="centre">
@@ -99,6 +99,15 @@
     <h2>Tables</h2>
     <div class="lobby" id="lobby"><div class="mut small">Reading tables from Sepolia…</div></div>
     <div class="join"><input id="gid" inputmode="numeric" placeholder="Table number" aria-label="Table number"><button class="quiet" id="go">Open table</button></div>
+  </section>
+
+  <section class="block" id="records">
+    <h2>Records</h2>
+    <p class="mut small">Every table on this contract, counted from its public events. A call is right when it catches a bluff;
+      caught bluffing counts the bids that were called and came up short.</p>
+    <div class="pulse" id="recPulse" aria-live="polite">Loading records…</div>
+    <div id="recTable"></div>
+    <div class="mut small" id="recErr"></div>
   </section>
 
   <section class="block">

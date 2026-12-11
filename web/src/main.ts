@@ -1,10 +1,11 @@
 import { BrowserProvider, NonceManager, Contract, FallbackProvider, JsonRpcProvider, Network, Wallet, getAddress, formatEther, parseEther, zeroPadValue, toBeHex, Interface, type Signer, type Log } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import { HUSHDICE_ADDRESS, HUSHDICE_ABI, HUSHCHIPS_ABI, DEPLOY_BLOCK, HOUSE } from "./contract";
+import { computeRecords, recordsHtml, type Ev } from "./records";
 
 // ---------------------------------------------------------------------------------------------------------------- basics
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const sfx = (n: string) => { try { const a = new Audio(`./sfx/${n}.ogg`); a.volume = 0.45; void a.play(); } catch { /* optional */ } };
+const sfx = (n: string) => { try { const a = new Audio(`./sfx/${n}.ogg`); a.volume = 0.45; a.play().catch(() => { /* autoplay blocked until the viewer interacts */ }); } catch { /* optional */ } };
 const log = (m: string) => { const el = $("log"); el.textContent = `${new Date().toISOString().slice(11, 19)}  ${m}\n` + el.textContent; };
 let toastTimer = 0;
 const toast = (m: string) => {
@@ -71,17 +72,17 @@ const readGame = async (id: bigint): Promise<G> => {
   return { players: r[0].map((a: string) => getAddress(a)), diceLeft: r[1].map(Number), seats: Number(r[2]), joined: Number(r[3]), phase: Number(r[4]),
     turn: Number(r[5]), bidQty: Number(r[6]), bidFace: Number(r[7]), bidder: Number(r[8]), round: Number(r[9]), deadline: Number(r[10]), winner: Number(r[11]) };
 };
-const nameOf = (i: number) => {
-  if (!g) return "";
-  const a = g.players[i];
-  if (a.toLowerCase() === me.toLowerCase()) return "You";
+const nameOfAddr = (a: string) => {
+  if (me && a.toLowerCase() === me.toLowerCase()) return "You";
   const h = HOUSE.indexOf(a.toLowerCase());
   return h >= 0 ? `House ${String.fromCharCode(65 + h)}` : short(a);
 };
+const nameOf = (i: number) => (g ? nameOfAddr(g.players[i]) : "");
 
 // ---------------------------------------------------------------------------------------------------------------- events
-// One log stream per table (topic1 = table id), read incrementally from the deploy block in windows public RPCs accept.
-const logCache = new Map<string, { to: number; seen: Set<string>; logs: { name: string; args: any; tx: string; block: number; index: number }[] }>();
+// One log stream per table (topic1 = table id), plus one for the whole contract (the records panel), read incrementally from
+// the deploy block in windows public RPCs accept.
+const logCache = new Map<string, { to: number; seen: Set<string>; logs: Ev[] }>();
 // Public RPCs behind the fallback provider can lag a block or two behind the head they report, so each read re-scans the last
 // RESCAN blocks and de-duplicates by (tx, log index): a log a lagging node missed is picked up on the next read, never lost.
 const RESCAN = 30;
@@ -100,14 +101,17 @@ async function getLogsAny(filter: Parameters<JsonRpcProvider["getLogs"]>[0]): Pr
   }
   throw last;
 }
-async function tableLogs(id: bigint) {
-  const k = String(id);
+const tableLogs = (id: bigint) => scanLogs(String(id), [null, zeroPadValue(toBeHex(id), 32)]);
+async function scanLogs(k: string, topics: (string | null)[] | undefined) {
   const entry = logCache.get(k) ?? { to: DEPLOY_BLOCK - 1, logs: [], seen: new Set<string>() };
   const head = await reader.getBlockNumber();
   const start = Math.max(DEPLOY_BLOCK, entry.to + 1 - RESCAN);
   for (let from = start; from <= head; from += 45000) {
     const to = Math.min(head, from + 44999);
-    const raw: Log[] = await getLogsAny({ address: HUSHDICE_ADDRESS, topics: [null, zeroPadValue(toBeHex(id), 32)], fromBlock: from, toBlock: to });
+    // The last window asks for "latest": a log node a block behind the head the fallback reader reported would refuse an
+    // exact toBlock ("block range extends beyond current head", seen 12-11) and push the read onto rate-limited nodes; this
+    // way it returns what it has and RESCAN picks up the rest on the next read.
+    const raw: Log[] = await getLogsAny({ address: HUSHDICE_ADDRESS, topics, fromBlock: from, toBlock: to === head ? "latest" : to });
     for (const l of raw) {
       const key = `${l.transactionHash}:${l.index}`;
       if (entry.seen.has(key)) continue;
@@ -396,6 +400,9 @@ function render(rolled = false) {
   if (!g) { $("table").hidden = true; return; }
   $("table").hidden = false;
   $("tableNo").textContent = `Table ${gameId} · ${g.joined}/${g.seats} seated`;
+  const watching = !g.players.slice(0, g.seats).some((a) => me && a.toLowerCase() === me.toLowerCase());
+  $("watchTag").hidden = !watching;
+  $("watchTag").textContent = mode === "none" ? "Watching · read-only" : "Watching";
   const st = stakeInfo && stakeInfo.id === String(gameId) ? stakeInfo : null;
   $("stakeLine").hidden = !st || !st.stake;
   if (st && st.stake) {
@@ -504,6 +511,27 @@ async function lobby() {
   }).join("");
 }
 
+// ---------------------------------------------------------------------------------------------------------------- records
+// Per-player records from every table's public events (no wallet needed). Read in the background after the table is drawn,
+// at most once a minute, from the same cached, windowed log stream as the tables; a failed read keeps the last good numbers.
+const RECORDS_EVERY = 60000;
+let recAt = 0;
+let recBusy = false;
+let recShown = false;
+async function records() {
+  if (recBusy || document.hidden || Date.now() - recAt < RECORDS_EVERY) return;
+  recBusy = true; recAt = Date.now();
+  try {
+    const r = recordsHtml(computeRecords(await scanLogs("all", undefined)), nameOfAddr, ETHERSCAN);
+    $("recPulse").textContent = r.pulse;
+    $("recTable").innerHTML = r.table;
+    $("recErr").textContent = ""; recShown = true;
+  } catch (e) {
+    $("recErr").textContent = `Could not read the records just now (${errText(e)}). Trying again in a minute.`;
+    if (!recShown) $("recPulse").textContent = "";
+  } finally { recBusy = false; }
+}
+
 // ---------------------------------------------------------------------------------------------------------------- wiring
 function on(id: string, fn: () => Promise<void> | void) {
   $(id).addEventListener("click", () => Promise.resolve().then(fn).then(() => refresh()).catch((e) => { const m = errText(e); log(`Error: ${m}`); toast(m); busy = false; render(); }));
@@ -555,6 +583,7 @@ setInterval(async () => {
   try { await refresh(); } catch (e) { log(`Refresh: ${errText(e)}`); } finally { polling = false; }
 }, 4000);
 setInterval(() => { lobby().catch(() => {}); }, 30000);
+setInterval(() => { records().catch(() => {}); }, 15000); // records() itself keeps to one read a minute
 
 // start: a shared invite link opens its table; returning players get their game key back silently
 (async () => {
@@ -564,4 +593,5 @@ setInterval(() => { lobby().catch(() => {}); }, 30000);
   await lobby().catch((e) => { $("lobby").innerHTML = `<div class="mut small">Could not read tables: ${errText(e)}. Retrying soon.</div>`; });
   const t = new URL(location.href).searchParams.get("table");
   if (t) await openTable(BigInt(t)).catch((e) => toast(errText(e)));
+  records().catch(() => {}); // after the table: the records never hold up the game
 })();

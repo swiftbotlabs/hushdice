@@ -113,3 +113,18 @@ footer{margin-top:40px;font-size:14px;color:var(--mut)}
 .facts dd{margin:0;overflow-wrap:anywhere}
 .facts code{font-size:13px}
 @media (max-width:560px){.facts{grid-template-columns:1fr;gap:2px}.facts dd{margin-bottom:10px}}
+
+.watchtag{display:inline-block;vertical-align:middle;margin-left:6px;padding:2px 10px;border-radius:999px;border:1.5px solid var(--felt-line);font:700 12px/1.6 var(--sans);color:var(--mut);letter-spacing:.02em}
+.watchtag[hidden]{display:none}
+.pulse{font-size:15px;margin:6px 0 10px}
+.rectable{overflow-x:auto;border-radius:14px;background:rgba(5,20,15,.35)}
+.records{width:100%;border-collapse:collapse;font-size:15px}
+.records th,.records td{padding:9px 10px;text-align:right;border-bottom:1px solid rgba(33,87,74,.6);white-space:nowrap}
+.records thead th{font-size:13px;font-weight:400;color:var(--mut);white-space:normal;vertical-align:bottom;line-height:1.25}
+.records th[scope="row"],.records thead th:first-child{text-align:left;font-weight:400}
+.records tbody tr:last-child>*{border-bottom:0}
+.records a{color:var(--ink);text-decoration-color:var(--felt-line)}
+.records .of{color:var(--mut);font-size:13px}
+.records .tag{margin-left:6px;padding:0 7px;border-radius:999px;background:rgba(217,164,65,.14);color:var(--brass);font-size:11px;font-weight:700;vertical-align:1px}
+#recErr:empty{display:none}
+@media (max-width:420px){.records{font-size:14px}.records th,.records td{padding:8px 6px}.records thead th{font-size:12px}}
