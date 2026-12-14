@@ -6,14 +6,21 @@
 // Limits: the address must hold less than MIN_KEEP; at most 2 requests a minute per IP (rate-limit binding, if bound); the drip
 // covers ~30M gas at the current fee, between DRIP_MIN and DRIP_MAX; the sponsor keeps RESERVE for itself and stops when below it.
 // Secrets: SPONSOR_KEY (wrangler secret, a Sepolia-only key funded with a small amount). Nothing secret is ever returned or logged.
+// Gas: the drip's own gas limit comes from eth_estimateGas (+20%), never a fixed 21000: a transfer that creates an account costs
+// ~207k gas on Sepolia now (see drip.js). The tx hash goes back to the page at once; the page reads its receipt and shows a
+// reverted drip straight away.
 import { JsonRpcProvider, Network, Wallet, getAddress, isAddress, formatEther, parseEther } from "ethers";
+import { dripGasLimit } from "./drip.js";
 
 const RPCS = ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co", "https://1rpc.io/sepolia"];
 const MIN_KEEP = parseEther("0.0004");
 const DRIP_MIN = parseEther("0.0015");
 const DRIP_MAX = parseEther("0.006");
 const RESERVE = parseEther("0.003");
-const GAS_BUDGET = 30_000_000n; // a full game for one seat (create, bids, calls, settles) is well under this
+// A full game for one seat is well under this. Measured on live Sepolia 2026-12-14 (eth_simulateV1, new pricing): create 254,771;
+// join + encrypted roll 4,248,522; bid ~38k; callLiar 1,302,762; a settle rolls the next round (~4-7M). At today's ~0.002 gwei the
+// DRIP_MIN floor (0.0015 ETH) buys ~750M gas, so DRIP_MIN, not this budget, sets the drip until fees pass ~50 gwei.
+const GAS_BUDGET = 30_000_000n;
 const ORIGINS = ["https://hushdice.swiftbotlab.workers.dev"];
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: {
@@ -56,10 +63,11 @@ async function gas(req, env) {
       let amount = per * GAS_BUDGET;
       if (amount < DRIP_MIN) amount = DRIP_MIN;
       if (amount > (env.DRIP_MAX_ETH ? parseEther(env.DRIP_MAX_ETH) : DRIP_MAX)) return json(503, { ok: false, message: "Sepolia gas is unusually expensive right now, so the house can't cover it. Try again later or fund your key." });
-      if (left < amount + RESERVE) return json(503, { ok: false, message: "The house gas tank is empty right now." });
-      const tx = await w.sendTransaction({ to: address, value: amount, nonce, gasLimit: 21000n,
+      const gasLimit = await dripGasLimit(p, w.address, address, amount);
+      if (left < amount + gasLimit * per + RESERVE) return json(503, { ok: false, message: "The house gas tank is empty right now." });
+      const tx = await w.sendTransaction({ to: address, value: amount, nonce, gasLimit,
         maxFeePerGas: fee.maxFeePerGas ?? undefined, maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? undefined, gasPrice: fee.maxFeePerGas ? undefined : fee.gasPrice });
-      return json(200, { ok: true, funded: true, tx: tx.hash, amount: formatEther(amount) });
+      return json(200, { ok: true, funded: true, tx: tx.hash, amount: formatEther(amount), gasLimit: String(gasLimit) });
     }, env);
   } catch {
     return json(503, { ok: false, message: "The house could not cover your gas just now." });

@@ -555,7 +555,20 @@ async function sponsorGas(): Promise<string> {
   } catch (e) { log(`Gas: ${errText(e)}`); }
   if (!ok) throw new Error(j.message || "The house could not cover your gas just now.");
   if (j.tx) log(`Gas from the house: ${j.amount} SepoliaETH, tx ${j.tx}`);
-  for (let i = 0; i < 45; i++) { await showBalance().catch(() => {}); if (keyBalance >= MIN_GAS) return j.tx || ""; await sleep(2000); }
+  // Wait for the money, and read the drip's receipt as we go: a drip that reverted on chain is reported at once (with its link),
+  // not after the full wait.
+  for (let i = 0; i < 45; i++) {
+    await showBalance().catch(() => {});
+    if (keyBalance >= MIN_GAS) return j.tx || "";
+    if (j.tx) {
+      const rc = await reader.getTransactionReceipt(j.tx).catch(() => null);
+      if (rc && rc.status === 0) {
+        log(`Gas: the house's transfer ${j.tx} failed on chain (status 0, gas used ${rc.gasUsed}).`);
+        throw Object.assign(new Error("The house's gas transfer failed on chain."), { dripTx: j.tx as string });
+      }
+    }
+    await sleep(2000);
+  }
   throw new Error("The gas transfer has not arrived yet. Wait a minute and press Play again.");
 }
 async function waitFor(cond: () => boolean, ms: number) { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) return false; await sleep(700); } return true; }
@@ -606,7 +619,9 @@ async function quickPlay() {
     qset(step, "fail", m);
     if (step === "gas") {
       quickNeedsFunds = true; $("keybox").hidden = false;
-      qset("gas", "fail", `${m} You can still play: send 0.002 Sepolia ETH to your game key <code>${me}</code> (or press "Send 0.005 from my wallet" below), then press Play again.`);
+      const dripTx = (e as any)?.dripTx;
+      const seeTx = dripTx && /^0x[0-9a-fA-F]{64}$/.test(dripTx) ? ` (<a href="${ETHERSCAN}/tx/${dripTx}" target="_blank" rel="noopener">transaction</a>)` : "";
+      qset("gas", "fail", `${m}${seeTx} You can still play: send 0.002 Sepolia ETH to your game key <code>${me}</code> (or press "Send 0.005 from my wallet" below), then press Play again.`);
     }
     throw e;
   } finally { quickBusy = false; }

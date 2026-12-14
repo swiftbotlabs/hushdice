@@ -126,6 +126,11 @@ sponsor never sees the key and never signs for the player. It only funds new key
 minute per IP, and stops when its own small testnet balance runs low; the page then falls back to "fund your key or use your
 wallet". Staked tables keep their seats for friends for 30 seconds before the house sits down.
 
+The sponsor asks the node how much gas its transfer needs instead of assuming 21,000: on Sepolia a transfer that creates a new
+account (every fresh game key) now costs about 207,000 gas. The page reads the transfer's receipt while it waits, so a transfer
+that failed on chain is shown at once with its link. `node sponsor/test-drip.mjs` runs the sponsor against a local chain and
+checks the live Sepolia estimate (read-only).
+
 While the decryption network catches up with a fresh roll (it can refuse a user decryption for a few seconds after the access was
 granted), the page shows the cups shaking and waits; the retries stay in the Activity log.
 
