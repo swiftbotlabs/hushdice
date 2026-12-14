@@ -57,12 +57,23 @@ function check(id: string, title: string): (state: State, detail?: string) => vo
 const sigLine = (c: SigCheck) => `${c.valid.length} of the ${c.recovered.length} signatures recovered here belong to the decryption network's ${c.signers.length} signers (threshold ${c.threshold}, read from <a href="${ETHERSCAN}/address/${KMS_VERIFIER}#readProxyContract" target="_blank" rel="noopener">KMSVerifier</a>). ` +
   `The KMSVerifier contract itself says: ${c.onchain ? '<span class="ok">valid</span>' : `<b>not valid</b>${c.onchainError ? ` (${esc(c.onchainError.slice(0, 90))})` : ""}`}.`;
 
+// The badge at the top: static PASS of the last terminal run (readable without JavaScript), then the live result of this browser.
+const STATIC_T = 3n, STATIC_R = 2;
+let staticShown = true;
+let netFail = false; // the decryption network or the RPCs did not answer: not a failed check, just an unfinished one
+function badge(state: "pass" | "fail" | "wait" | "info", mark: string, text: string) {
+  $("vBadge").className = `vbadge ${state}`; $("vBadgeMark").textContent = mark; $("vBadgeText").innerHTML = text;
+}
+
 let running = 0;
 async function verify(table: bigint, wantRound: number | null) {
   const run = ++running;
   const live = () => run === running;
   $("vOut").hidden = false; $("vChecks").innerHTML = ""; $("vHands").hidden = true; $("vHands").innerHTML = ""; $("vSum").textContent = ""; $("vSum").className = "vsum";
   $("vTitle").textContent = `Table ${table}`;
+  netFail = false;
+  const isStatic = table === STATIC_T && wantRound === STATIC_R;
+  if (!(staticShown && isStatic)) { staticShown = false; badge("wait", "…", `Checking table ${table}${wantRound ? `, round ${wantRound}` : ""} live from Sepolia…`); }
   const url = new URL(location.href); url.searchParams.set("table", String(table)); if (wantRound) url.searchParams.set("round", String(wantRound)); else url.searchParams.delete("round");
   history.replaceState(null, "", url);
   fhe().catch(() => {}); // warm the decryption toolkit while the chain is read
@@ -112,7 +123,7 @@ async function verify(table: bigint, wantRound: number | null) {
       if (!live()) return;
       const s = await checkProof(reader, [String(called.args.verdictHandle)], clear, proof);
       c3(s.thresholdMet && s.onchain ? "ok" : "bad", sigLine(s));
-    } catch (e) { c2("bad", `Could not read the settle transaction: ${esc(errText(e))}`); c3("bad", "Not checked."); }
+    } catch (e) { netFail = true; c2("bad", `Could not read the settle transaction: ${esc(errText(e))}`); c3("bad", "Not checked."); }
   }
 
   // 4 + 5: the dice, publicly decrypted with their own signatures, and the recount
@@ -145,17 +156,39 @@ async function verify(table: bigint, wantRound: number | null) {
       $("vSum").className = `vsum ${match ? "right" : "wrong"}`;
       $("vSum").textContent = match ? `Round ${round} checks out: the contract settled the call on a correctly signed verdict, and the dice agree with it.` : `Round ${round} does NOT check out. See the failed check above.`;
     } else $("vSum").textContent = `Round ${round} ended on a timeout; its dice are public and signed, as above.`;
-  } catch (e) { c4("bad", `The decryption network did not answer: ${esc(errText(e))}. Press Verify again in a minute.`); c5?.("bad", "Not checked."); }
+  } catch (e) { netFail = true; c4("bad", `The decryption network did not answer: ${esc(errText(e))}. Press Verify again in a minute.`); c5?.("bad", "Not checked."); }
 }
 
 const params = new URL(location.href).searchParams;
 $<HTMLInputElement>("vTable").value = params.get("table") || "3";
-$<HTMLInputElement>("vRound").value = params.get("round") || "";
+$<HTMLInputElement>("vRound").value = params.get("round") || (params.get("table") ? "" : String(STATIC_R));
 const go = () => {
   const t = $<HTMLInputElement>("vTable").value.trim(), r = $<HTMLInputElement>("vRound").value.trim();
   if (!/^\d+$/.test(t) || (r && !/^\d+$/.test(r))) return;
-  verify(BigInt(t), r ? Number(r) : null).catch((e) => { $("vSum").className = "vsum wrong"; $("vSum").textContent = `Could not finish: ${errText(e)}`; });
+  const done = verify(BigInt(t), r ? Number(r) : null).then(() => true, (e) => { $("vSum").className = "vsum wrong"; $("vSum").textContent = `Could not finish: ${errText(e)}`; return false; });
+  const mine = running; // verify() takes its run number before its first await
+  done.then((finished) => settleBadge(mine, finished));
 };
+// The badge follows the checks themselves: PASS only when every check on the page passed in this browser.
+function settleBadge(mine: number, finished: boolean) {
+  if (mine !== running) return;
+  const title = esc($("vTitle").textContent || "");
+  const lis = Array.from($("vChecks").querySelectorAll("li"));
+  const bad = lis.filter((l) => l.classList.contains("bad"));
+  const isStatic = staticShown && title === `Table ${STATIC_T}, round ${STATIC_R}`;
+  if (netFail || !finished || lis.some((l) => l.classList.contains("wait"))) {
+    if (isStatic) { $("vBadgeText").insertAdjacentHTML("beforeend", ` <span class="mut small">(The live re-check in your browser could not finish just now: the network was slow. Press Verify to try again.)</span>`); return; }
+    staticShown = false;
+    badge("info", "RETRY", `<b>${title}</b>: the live check could not finish (the network did not answer in time). Press Verify again in a minute.`);
+    return;
+  }
+  staticShown = false;
+  if (lis.length === 1 && lis[0].dataset.c === "round" && bad.length) { badge("info", "—", lis[0].querySelector(".cd")?.innerHTML || "Nothing to check."); return; }
+  if (!bad.length && lis.length) {
+    const timeout = lis.some((l) => l.classList.contains("info"));
+    badge("pass", "PASS", `<b>${title}</b>: ${timeout ? "the round ended on a timeout; its dice and their signatures" : "every check"} passed live in your browser just now${isStatic ? ", the same result as the last terminal run below" : ""}.`);
+  } else badge("fail", "FAIL", `<b>${title}</b>: ${bad.length} of ${lis.length} checks failed in your browser. See the red marks below.`);
+}
 $("vform").addEventListener("submit", (e) => { e.preventDefault(); go(); });
 $("vRounds").addEventListener("click", (e) => {
   const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-r]");

@@ -3,13 +3,15 @@
 **Liar's Dice for 2 to 4 players where nobody sees the dice, not even us.** Built on the Zama Protocol (FHEVM), live on Sepolia.
 
 - Play: **https://hushdice.swiftbotlab.workers.dev/** → press **Play a round now**: one click, no wallet, no faucet. A game key is
-  made in your browser, the house covers its Sepolia gas, House A sits down within seconds and your encrypted dice are decrypted
+  made in your browser, the house covers its Sepolia gas, a house player sits down within seconds and your encrypted dice are decrypted
   in your browser only. (Or watch any table with no wallet, or play with your own browser wallet.)
 - Demo video (1:50, real game footage, human voice-over): **https://youtu.be/NLr2nvt4BDY**
 - X post: https://x.com/swiftbotlab/status/2132331814379557110
 - Verify any round with no wallet: **https://hushdice.swiftbotlab.workers.dev/verify.html?table=3&round=2**, or in one command:
-  `npm ci && node scripts/verify-round.mjs 3 2` (see [Check any round yourself](#check-any-round-yourself))
+  `npm ci && node scripts/verify-round.mjs 3 2` (see [Check any round yourself](#check-any-round-yourself); last terminal run:
+  [VERIFY-table3-round2.txt](VERIFY-table3-round2.txt), ALL CHECKS PASS)
 - Contracts (Sepolia): HushDice [`0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23`](https://sepolia.etherscan.io/address/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23), HushChips [`0x7e18602d7c979586795d3a80b1D3A602c8B38C6b`](https://sepolia.etherscan.io/address/0x7e18602d7c979586795d3a80b1D3A602c8B38C6b) (sources on [Sourcify](https://repo.sourcify.dev/11155111/0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23))
+- Watch the four-player game (replay, no wallet): **https://hushdice.swiftbotlab.workers.dev/?table=3**
 - Proof: a full staked four-player game on Sepolia, 115 transactions, every call recounted in public: [EVIDENCE-table3.md](EVIDENCE-table3.md)
 - A fresh run on 11 Dec 2026 (2 seats, 100-chip stakes, played through the hosted page): [EVIDENCE-table4.md](EVIDENCE-table4.md), every settled call matches the public recount.
 - Tests: 53 on the FHEVM mock (`npx hardhat test`)
@@ -121,7 +123,7 @@ FAIL (the KMSVerifier reverts), so the checks can fail at all.
 
 "Play a round now" makes a game key in the browser (it never leaves it), asks the site's gas sponsor
 ([`sponsor/worker.js`](sponsor/worker.js), a Cloudflare Worker) to send that key a small amount of Sepolia test ETH, opens a free
-table and lets House A sit down within seconds. Every move is still the player's own transaction, signed in the browser: the
+table and lets a house player sit down within seconds. Every move is still the player's own transaction, signed in the browser: the
 sponsor never sees the key and never signs for the player. It only funds new keys (balance under 0.0004 ETH), at most 2 requests a
 minute per IP, and stops when its own small testnet balance runs low; the page then falls back to "fund your key or use your
 wallet". Staked tables keep their seats for friends for 30 seconds before the house sits down.

@@ -530,13 +530,13 @@ async function lobby() {
 
 // ---------------------------------------------------------------------------------------------------------------- one click
 // "Play a round now": a game key made in this browser, its test gas covered by the house (POST /api/gas on this site: a small
-// Sepolia transfer, see sponsor/worker.js), a free table for you and House A, your dice decrypted here. No wallet, no faucet.
+// Sepolia transfer, see sponsor/worker.js), a free table for you and a house seat, your dice decrypted here. No wallet, no faucet.
 const QUICK_SLOT = "hushdice.quick.v1";
 const QSTEPS: [string, string][] = [
   ["key", "Make a game key in this browser"],
   ["gas", "The house covers your test gas"],
-  ["table", "Open a free table for you and House A"],
-  ["house", "House A sits down"],
+  ["table", "Open a free table for you and a house player"],
+  ["house", "A house player sits down"],
   ["dice", "Roll your five encrypted dice and decrypt them here"],
 ];
 function qset(id: string, state: "now" | "done" | "fail", text?: string) {
@@ -607,9 +607,10 @@ async function quickPlay() {
     const t = await create(2, 0, true);
     try { localStorage.setItem(QUICK_SLOT, String(t.id)); } catch { /* ignore */ }
     qset("table", "done", `Table ${t.id} opened on Sepolia (<a href="${ETHERSCAN}/tx/${t.tx}" target="_blank" rel="noopener">transaction</a>).`);
-    step = "house"; qset("house", "now", "House A sits down: a separate player with its own key, it can read only its own dice…");
-    if (!(await waitFor(() => !!g && gameId === t.id && g.joined >= g.seats, 120000))) throw new Error("House A has not sat down yet. Your table stays open; it will join shortly.");
-    qset("house", "done", "House A sat down. It can read only its own dice, like you.");
+    step = "house"; qset("house", "now", "A house player sits down: a separate player with its own key, it can read only its own dice…");
+    if (!(await waitFor(() => !!g && gameId === t.id && g.joined >= g.seats, 120000))) throw new Error("The house player has not sat down yet. Your table stays open; it will join shortly.");
+    { const opp = g ? g.players.find((a) => a.toLowerCase() !== me.toLowerCase()) : undefined;
+      qset("house", "done", `${opp ? nameOfAddr(opp) : "The house player"} sat down. It can read only its own dice, like you.`); }
     step = "dice"; qset("dice", "now", "Rolling your five dice with encrypted randomness and decrypting them in this browser…");
     if (!(await waitFor(() => !!g && myDice?.key === `${gameId}:${g.round}`, 150000))) throw new Error("Your dice are still being decrypted. Tap your cup in a moment.");
     qset("dice", "done", "Your dice are in front of you. Nobody else can read them. Your move: bid, or wait for the house to bid and call liar.");
