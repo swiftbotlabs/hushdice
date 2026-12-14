@@ -177,7 +177,7 @@ function settleBadge(mine: number, finished: boolean) {
   const bad = lis.filter((l) => l.classList.contains("bad"));
   const isStatic = staticShown && title === `Table ${STATIC_T}, round ${STATIC_R}`;
   if (netFail || !finished || lis.some((l) => l.classList.contains("wait"))) {
-    if (isStatic) { $("vBadgeText").insertAdjacentHTML("beforeend", ` <span class="mut small">(The live re-check in your browser could not finish just now: the network was slow. Press Verify to try again.)</span>`); return; }
+    if (isStatic) { $("vBadgeText").querySelector(".mut")?.remove(); $("vBadgeText").insertAdjacentHTML("beforeend", ` <span class="mut small">The live re-check in your browser could not finish just now (the network was slow), so this is still only the recorded result. Press Verify to try again.</span>`); return; }
     staticShown = false;
     badge("info", "RETRY", `<b>${title}</b>: the live check could not finish (the network did not answer in time). Press Verify again in a minute.`);
     return;
@@ -186,7 +186,7 @@ function settleBadge(mine: number, finished: boolean) {
   if (lis.length === 1 && lis[0].dataset.c === "round" && bad.length) { badge("info", "—", lis[0].querySelector(".cd")?.innerHTML || "Nothing to check."); return; }
   if (!bad.length && lis.length) {
     const timeout = lis.some((l) => l.classList.contains("info"));
-    badge("pass", "PASS", `<b>${title}</b>: ${timeout ? "the round ended on a timeout; its dice and their signatures" : "every check"} passed live in your browser just now${isStatic ? ", the same result as the last terminal run below" : ""}.`);
+    badge("pass", "LIVE PASS", `<b>${title}</b>: ${timeout ? "the round ended on a timeout; its dice and their signatures" : "every check"} passed live in your browser just now${isStatic ? ", the same result as the last terminal run below" : ""}.`);
   } else badge("fail", "FAIL", `<b>${title}</b>: ${bad.length} of ${lis.length} checks failed in your browser. See the red marks below.`);
 }
 $("vform").addEventListener("submit", (e) => { e.preventDefault(); go(); });

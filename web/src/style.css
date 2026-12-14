@@ -182,3 +182,4 @@ footer{margin-top:40px;font-size:14px;color:var(--mut)}
 .vbadge.fail{border-color:var(--warn)}.vbadge.fail .vb-mark{background:var(--warn)}
 .vbadge.wait .vb-mark{background:transparent;color:var(--brass);border:2px solid var(--brass);animation:pulse 1s ease-in-out infinite alternate}
 .vlog summary{cursor:pointer}.vlog pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin:12px 0 0}
+.vbadge.recorded{border:2px dashed var(--ok)}.vbadge.recorded .vb-mark{background:transparent;color:var(--ok);border:2px solid var(--ok)}
