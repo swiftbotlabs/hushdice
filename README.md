@@ -1,5 +1,7 @@
 # Hushdice
 
+_by Swift Bot Labs · live at https://hushdice.swiftbotlab.workers.dev/ · contract `0x65B2F1acb428176B6aA1DF4627fD0B9573c93D23`_
+
 **Liar's Dice for 2 to 4 players where nobody sees the dice, not even us.** Built on the Zama Protocol (FHEVM), live on Sepolia.
 
 - Play: **https://hushdice.swiftbotlab.workers.dev/** → press **Play a round now**: one click, no wallet, no faucet. A game key is
