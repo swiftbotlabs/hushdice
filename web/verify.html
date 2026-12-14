@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verify a Hushdice round</title>
+<meta name="description" content="Check any Hushdice round with no wallet: decrypt the round's dice, recount the bid, and check the decryption network's signatures on the verdict, in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%273%27 width=%2726%27 height=%2726%27 rx=%276%27 fill=%27%23efe4cc%27/%3E%3Ccircle cx=%2710%27 cy=%2710%27 r=%273%27 fill=%27%2322160f%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273%27 fill=%27%2322160f%27/%3E%3Ccircle cx=%2722%27 cy=%2722%27 r=%273%27 fill=%27%2322160f%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin="anonymous">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">
+<link rel="stylesheet" crossorigin="anonymous" href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="small"><a href="./">← Hushdice</a></p>
+    <h1>Verify a round</h1>
+    <p class="lede">No wallet, no trust in this site. Everything below is read from Sepolia and the Zama decryption network by your
+      browser and checked here: the dice of the round, the recount of the last bid, and the decryption network's signatures on the
+      one-bit verdict the contract acted on.</p>
+  </header>
+
+  <form class="vform" id="vform">
+    <label>Table <input id="vTable" inputmode="numeric" pattern="[0-9]*" required></label>
+    <label>Round <input id="vRound" inputmode="numeric" pattern="[0-9]*" placeholder="last"></label>
+    <button id="vGo" type="submit">Verify</button>
+  </form>
+  <div class="rounds" id="vRounds"></div>
+
+  <section class="block" id="vOut" hidden>
+    <h2 id="vTitle"></h2>
+    <ol class="checks" id="vChecks"></ol>
+    <div class="showdown" id="vHands" hidden></div>
+    <p class="vsum" id="vSum"></p>
+  </section>
+
+  <section class="block">
+    <h2>What each check means</h2>
+    <ol class="steps">
+      <li><b>The round on chain.</b> The bids, the call and the settle transaction are read from the game contract's public events.</li>
+      <li><b>The verdict the contract acted on.</b> The settle transaction carries the cleartext bit and the decryption proof. We decode both from its input and compare the bit with the contract's <code>Settled</code> event.</li>
+      <li><b>Who signed it.</b> The proof holds the decryption network's EIP-712 signatures over (verdict handle, bit). We recover every signer in your browser and compare them with the signer set and threshold read from Zama's KMSVerifier contract on Sepolia, then ask that contract to verify the same bytes.</li>
+      <li><b>The dice.</b> After a round its dice are publicly decryptable. We ask the decryption network for all of them and check its signatures the same way, so the dice are not taken on trust either.</li>
+      <li><b>The recount.</b> We count the dice that match the last bid (1s are wild unless the bid is on 1s) and compare with the verdict.</li>
+    </ol>
+    <p class="mut small">Same check from a terminal: <code>git clone https://github.com/swiftbotlabs/hushdice &amp;&amp; cd hushdice &amp;&amp; npm ci &amp;&amp; node scripts/verify-round.mjs 3 2</code></p>
+  </section>
+
+  <footer>
+    <p>Sepolia testnet. Built on the Zama Protocol (FHEVM). Code <a href="https://github.com/swiftbotlabs/hushdice" target="_blank" rel="noopener">on GitHub</a>.</p>
+    <p>This project is not audited, endorsed or operated by Zama. Use at your own risk.</p>
+  </footer>
+</main>
+<script type="module" src="./src/verify.ts"></script>
+</body>
+</html>

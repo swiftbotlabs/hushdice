@@ -6,8 +6,8 @@
 //   ... node bot/bot.mjs --policy-test                                                         # offline check of the decision rule
 //   SEPOLIA_RPC_URL=... HUSHDICE_ADDRESS=... node bot/bot.mjs --dry                            # read-only: what it would do, sends nothing
 //
-// It joins an open table only after it has waited JOIN_AFTER_S seconds (default 60), so two people who share a table number
-// get to play each other first; the bot takes the seat only when nobody came.
+// At a FREE table it joins after JOIN_FREE_S seconds (default 6), so a visitor who pressed "Play a round now" is playing within
+// seconds. At a STAKED table it waits JOIN_AFTER_S seconds (default 30), so people who share the invite link sit down first.
 //
 // Policy (simple and honest about it): count how many dice show face f in its own hand (1s wild unless f = 1), expect a third
 // (wild) or a sixth (bid on 1s) of the opponent's hidden dice to match, and call "liar" when the standing bid is more than
@@ -25,6 +25,7 @@ const ABI = [
   "function getDice(uint256 id, uint32 round, uint8 seat) view returns (bytes32[5])",
   "function getVerdict(uint256 id) view returns (bytes32)",
   "function chips() view returns (address)",
+  "function getStake(uint256 id) view returns (uint64 stake, bytes32 pot)",
 ];
 const CHIPS_ABI = ["function claim()", "function lastClaim(address) view returns (uint64)", "function isOperator(address holder, address spender) view returns (bool)", "function setOperator(address operator, uint48 until)"];
 
@@ -71,6 +72,8 @@ const JOIN_AFTER_S = Number(process.env.JOIN_AFTER_S || 30);
 // Seat k waits a little longer than seat k-1, so they fill a table one after another instead of racing for the same seat.
 const BOT_INDEX = Number(process.env.BOT_INDEX || 0);
 const JOIN_WAIT_MS = (JOIN_AFTER_S + 8 * BOT_INDEX) * 1000;
+const JOIN_FREE_MS = (Number(process.env.JOIN_FREE_S || 6) + 4 * BOT_INDEX) * 1000;
+const stakeOf = new Map(); // table id -> stake per seat (fixed at creation)
 if (!BOT_KEY || !SEPOLIA_RPC_URL || !HUSHDICE_ADDRESS) { console.error("set BOT_KEY, SEPOLIA_RPC_URL, HUSHDICE_ADDRESS"); process.exit(2); }
 const { createInstance, SepoliaConfig } = await import("@zama-fhe/relayer-sdk/node");
 // Several public RPCs behind one FallbackProvider (quorum 1): one endpoint dropping connections no longer stops the bot.
@@ -161,7 +164,8 @@ async function step() {
     if (phase === 0) {
       if (seat >= 0 || Number(g.joined) >= seats) continue;
       if (!firstSeen.has(id)) firstSeen.set(id, Date.now());
-      if (Date.now() - firstSeen.get(id) >= JOIN_WAIT_MS) await act(`join ${id}`, () => c.join(id));
+      if (!stakeOf.has(id)) stakeOf.set(id, Number((await c.getStake(id))[0]));
+      if (Date.now() - firstSeen.get(id) >= (stakeOf.get(id) ? JOIN_WAIT_MS : JOIN_FREE_MS)) await act(`join ${id}`, () => c.join(id));
       continue;
     }
     if (seat < 0) continue;

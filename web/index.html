@@ -18,6 +18,25 @@
     <p class="lede">Liar's Dice for 2 to 4 players where nobody sees the dice, not even us. Your dice are rolled on chain with
       encrypted randomness and only you can read them. When someone calls liar, the contract counts every die on the table while it
       stays encrypted and reveals one thing: was the bid right. Nobody has to show a hand, so nobody can stall.</p>
+    <div class="hero">
+      <button id="quickPlay" class="big">Play a round now</button>
+      <p class="mut small" id="quickNote">One click, no wallet and no faucet: a game key is made in this browser, the house covers its test
+        gas, and a house seat sits down in a few seconds.</p>
+    </div>
+    <ol class="quick" id="quick" hidden aria-live="polite"></ol>
+    <div class="film">
+      <a class="poster" id="filmLink" href="https://youtu.be/NLr2nvt4BDY" target="_blank" rel="noopener" aria-label="Watch the 1:50 demo video on YouTube">
+        <img src="./poster.jpg" width="960" height="540" alt="Hushdice demo video: a Sepolia game where nobody sees the dice">
+        <span class="playicon" aria-hidden="true"></span>
+        <span class="filmcap">Demo video · 1:50 · real game footage, human voice-over</span>
+      </a>
+    </div>
+    <p class="links small">
+      <a href="https://youtu.be/NLr2nvt4BDY" target="_blank" rel="noopener">Video: youtu.be/NLr2nvt4BDY</a> ·
+      <a href="https://x.com/swiftbotlab/status/2132331814379557110" target="_blank" rel="noopener">The X post</a> ·
+      <a href="./verify.html">Verify any round, no wallet</a> ·
+      <a href="https://github.com/swiftbotlabs/hushdice" target="_blank" rel="noopener">Code</a>
+    </p>
   </header>
 
   <div class="table" id="table" hidden>
@@ -67,8 +86,8 @@
       <p>Your game key lives in this browser and signs every move, so there are no wallet pop-ups during play. It is a Sepolia
         test key: fund it with a little test ETH and nothing else.</p>
       <div class="addr"><code id="keyAddr"></code><button class="quiet tiny" id="copyKey">Copy</button></div>
-      <div class="mut small">Balance: <span id="keyBal">…</span> SepoliaETH · 0.02 is enough for several games.</div>
-      <div class="actions"><button class="quiet" id="fundKey">Send 0.02 from my wallet</button></div>
+      <div class="mut small">Balance: <span id="keyBal">…</span> SepoliaETH · 0.002 is enough for many games at today's Sepolia gas.</div>
+      <div class="actions"><button class="quiet" id="fundKey">Send 0.005 from my wallet</button></div>
     </div>
     <div class="chips" id="chipsRow" hidden>
       <span>Chips: <b id="chipBal">hidden</b></span>
@@ -88,7 +107,7 @@
         <button class="pill stake" data-stake="100" aria-checked="false" role="radio">100 chips</button>
         <button class="pill stake" data-stake="250" aria-checked="false" role="radio">250 chips</button>
       </div>
-      <p class="mut small">Empty seats are taken by the house after about 30 seconds unless friends join first. Each house seat is a
+      <p class="mut small">Empty seats at a free table are taken by the house within about 10 seconds; a staked table keeps them for friends for 30 seconds first (send the invite link). Each house seat is a
         separate player with its own key: it can read only its own dice, like you. On a staked table the winner takes the pot; chip
         balances and stakes move as encrypted transfers, so nobody sees how many chips anyone holds.</p>
       <button id="create">Open the table</button>
@@ -128,6 +147,8 @@
       <dt>Chips (ERC-7984)</dt><dd><a href="https://sepolia.etherscan.io/address/0x7e18602d7c979586795d3a80b1D3A602c8B38C6b" target="_blank" rel="noopener"><code>0x7e18602d7c979586795d3a80b1D3A602c8B38C6b</code></a></dd>
       <dt>Code</dt><dd><a href="https://github.com/swiftbotlabs/hushdice" target="_blank" rel="noopener">github.com/swiftbotlabs/hushdice</a> · contracts, this page, the house seats, 53 tests</dd>
       <dt>A full game on chain</dt><dd><a href="https://github.com/swiftbotlabs/hushdice/blob/main/EVIDENCE-table3.md" target="_blank" rel="noopener">Table 3</a>: 4 players, 100-chip stakes, 115 transactions, 18 of 18 calls recounted in public and matching. Or open it here: <a href="?table=3">replay Table 3</a></dd>
+      <dt>Any round, any table</dt><dd><a href="./verify.html?table=3&amp;round=2">Verify a round</a> with no wallet: decrypt the round's dice, recount the bid and check the decryption network's signatures on the verdict, in your browser. Or in one command: <code>node scripts/verify-round.mjs 3 2</code></dd>
+      <dt>Demo video</dt><dd><a href="https://youtu.be/NLr2nvt4BDY" target="_blank" rel="noopener">youtu.be/NLr2nvt4BDY</a> (1:50) · <a href="https://x.com/swiftbotlab/status/2132331814379557110" target="_blank" rel="noopener">X post</a></dd>
     </dl>
   </section>
 

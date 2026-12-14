@@ -136,16 +136,20 @@ async function useKey() {
   const w = gameKey();
   // NonceManager counts nonces locally: back-to-back moves never reuse a nonce from a lagging or cached RPC read
   signer = new NonceManager(w); me = w.address; mode = "key"; cw = new Contract(HUSHDICE_ADDRESS, HUSHDICE_ABI as any, signer);
-  $("keybox").hidden = false; $("keyAddr").textContent = me;
+  $("keyAddr").textContent = me;
   $("who").textContent = `Playing with game key ${short(me)}. Moves are signed here, no pop-ups.`;
   await showBalance(); warmFhe(); render();
 }
 let keyBalance = 0;
+// A full game costs a game key well under 0.0004 test ETH at the Sepolia gas prices seen in Dec 2026 (~0.001-0.01 gwei).
+const MIN_GAS = 0.0004;
+let quickActive = false;
+let quickNeedsFunds = false;
 async function showBalance() {
   if (mode !== "key") return;
   keyBalance = Number(formatEther(await reader.getBalance(me)));
   $("keyBal").textContent = keyBalance.toFixed(4);
-  $("keybox").hidden = keyBalance >= 0.003 && !!gameId;
+  $("keybox").hidden = keyBalance >= MIN_GAS || (quickActive && !quickNeedsFunds);
 }
 async function browserWallet() {
   const eth = (window as any).ethereum;
@@ -165,7 +169,7 @@ async function useWallet() {
 async function fundKey() {
   const key = gameKey();
   const s = await browserWallet();
-  const tx = await s.sendTransaction({ to: key.address, value: parseEther("0.02") });
+  const tx = await s.sendTransaction({ to: key.address, value: parseEther("0.005") });
   toast("Funding your game key…"); await tx.wait(); await showBalance(); toast("Game key funded.");
 }
 
@@ -198,11 +202,20 @@ async function decryptMine(handle: string, contract: string): Promise<number> {
   const start = Math.floor(Date.now() / 1000);
   const eip = f.createEIP712(kp.publicKey, [contract], start, 1);
   const sig = await signer.signTypedData(eip.domain as any, { UserDecryptRequestVerification: [...eip.types.UserDecryptRequestVerification] }, eip.message as any);
-  for (let i = 0; ; i++) {
-    try {
-      const res = await f.userDecrypt([{ handle, contractAddress: contract }], kp.privateKey, kp.publicKey, sig.replace("0x", ""), [contract], me, start, 1);
-      return Number((res as Record<string, unknown>)[handle]);
-    } catch (e) { if (i >= 4) throw e; await sleep(2500); }
+  const res = await patiently("Decryption", () => f.userDecrypt([{ handle, contractAddress: contract }], kp.privateKey, kp.publicKey, sig.replace("0x", ""), [contract], me, start, 1));
+  return Number((res as Record<string, unknown>)[handle]);
+}
+/** The relayer can refuse a user decryption ("not authorized") for a few seconds after the transaction that granted access, and
+ *  can be slow under load. Ask again with a growing pause, for up to `maxMs`, and keep the retries out of sight (Activity log only). */
+async function patiently<T>(what: string, fn: () => Promise<T>, maxMs = 90000): Promise<T> {
+  const t0 = Date.now();
+  for (let i = 1; ; i++) {
+    try { return await withTimeout(fn(), 45000); }
+    catch (e) {
+      if (Date.now() - t0 > maxMs) throw new Error("The decryption network is slow to answer right now. Tap your cup to try again in a moment.");
+      log(`${what}: not ready yet, asking again (${errText(e).slice(0, 70)})`);
+      await sleep(Math.min(1200 * i, 6000));
+    }
   }
 }
 async function showChips() {
@@ -235,34 +248,36 @@ const value = (q: number, f: number) => (f === 1 ? q * 14 + 7 : q * 7 + f);
 const minQty = (f: number) => { if (!g || !g.bidFace) return 1; let q = 1; while (value(q, f) <= value(g.bidQty, g.bidFace)) q++; return q; };
 const inPlay = () => (g ? g.diceLeft.slice(0, g.seats).reduce((a, b) => a + b, 0) : 0);
 
-async function create() {
-  await readyForStake(stakeChoice);
-  const r = await send("Open a table", () => cw!.create(seatsChoice, stakeChoice));
+async function create(seats = seatsChoice, stake = stakeChoice, quiet = false): Promise<{ id: bigint; tx: string }> {
+  await readyForStake(stake);
+  const r = await send("Open a table", () => cw!.create(seats, stake));
   const ev = r.logs.map((l: any) => { try { return iface.parseLog(l); } catch { return null; } }).find((x: any) => x?.name === "GameCreated");
-  await openTable(BigInt(ev.args.id));
+  const id = BigInt(ev.args.id);
+  await openTable(id);
   lobby().catch(() => {});
-  toast(`Table ${gameId} is open. Share the invite link, or the house sits down in about 30 seconds.`);
+  if (!quiet) toast(stake ? `Table ${id} is open. Share the invite link; the house takes free seats after 30 seconds.` : `Table ${id} is open. The house takes free seats in a few seconds.`);
+  return { id, tx: r.hash };
 }
-async function revealMine() {
+let revealing: Promise<void> | null = null;
+let dealing = ""; // gameId:round while this browser waits for the decryption network to hand over its dice
+const revealMine = () => (revealing ??= doReveal().finally(() => { revealing = null; }));
+async function doReveal() {
   if (!g || seat < 0 || !signer) return;
   const key = `${gameId}:${g.round}`;
   if (myDice?.key === key) return;
-  const f = await fhe();
-  const handles: string[] = (await cr.getDice(gameId, g.round, seat)).slice(0, g.diceLeft[seat]);
-  const kp = f.generateKeypair();
-  const start = Math.floor(Date.now() / 1000);
-  const eip = f.createEIP712(kp.publicKey, [HUSHDICE_ADDRESS], start, 1);
-  const sig = await signer.signTypedData(eip.domain as any, { UserDecryptRequestVerification: [...eip.types.UserDecryptRequestVerification] }, eip.message as any);
-  // The relayer can lag a few seconds behind a fresh roll ("not authorized"): retry before giving up.
-  for (let i = 0; ; i++) {
-    try {
-      const res = await f.userDecrypt(handles.map((h) => ({ handle: h, contractAddress: HUSHDICE_ADDRESS })), kp.privateKey, kp.publicKey,
-        sig.replace("0x", ""), [HUSHDICE_ADDRESS], me, start, 1);
-      myDice = { key, dice: handles.map((h) => Number((res as Record<string, unknown>)[h])) };
-      break;
-    } catch (e) { if (i >= 4) throw e; await sleep(2500); }
-  }
-  sfx("pop"); log(`Your dice, decrypted only in this browser: ${myDice.dice.join(" ")}`);
+  dealing = key; render();
+  try {
+    const f = await fhe();
+    const handles: string[] = (await cr.getDice(gameId, g.round, seat)).slice(0, g.diceLeft[seat]);
+    const kp = f.generateKeypair();
+    const start = Math.floor(Date.now() / 1000);
+    const eip = f.createEIP712(kp.publicKey, [HUSHDICE_ADDRESS], start, 1);
+    const sig = await signer.signTypedData(eip.domain as any, { UserDecryptRequestVerification: [...eip.types.UserDecryptRequestVerification] }, eip.message as any);
+    const res = await patiently("Your dice", () => f.userDecrypt(handles.map((h) => ({ handle: h, contractAddress: HUSHDICE_ADDRESS })), kp.privateKey, kp.publicKey,
+      sig.replace("0x", ""), [HUSHDICE_ADDRESS], me, start, 1));
+    myDice = { key, dice: handles.map((h) => Number((res as Record<string, unknown>)[h])) };
+  } finally { if (dealing === key) dealing = ""; }
+  sfx("pop"); log(`Your dice, decrypted only in this browser: ${myDice!.dice.join(" ")}`);
   render(true);
 }
 async function settle() {
@@ -307,7 +322,7 @@ async function roundHands(round: number, counts: number[], seats: number, onWait
         return hands;
       } catch (e) {
         if (attempt >= 4) throw e;
-        log(`Showdown round ${round}: ${errText(e)}; asking again`);
+        log(`Showdown round ${round}: not ready yet, asking again (${errText(e).slice(0, 70)})`);
       }
     }
   } finally { clearInterval(tick); }
@@ -351,7 +366,8 @@ async function showdown(force = false) {
   try {
     hands = await roundHands(round, counts, g.seats, (m) => { if (sdBusy === key) { const w = document.getElementById("sdWait"); if (w) w.textContent = m; } });
   } catch (e) {
-    if (sdBusy === key) { sdBusy = ""; $("sdHands").innerHTML = `<div class="mut small">The decryption network has not answered (${errText(e)}). Trying again shortly.</div>`; }
+    log(`Showdown round ${round}: ${errText(e)}`);
+    if (sdBusy === key) { sdBusy = ""; $("sdHands").innerHTML = '<div class="mut small">The decryption network is taking a while to open the cups. Asking again shortly.</div>'; }
     return; // shownRound stays unset: the next refresh tries again
   }
   if (sdBusy !== key) return; // the viewer moved to another round or table meanwhile
@@ -366,7 +382,7 @@ async function showdown(force = false) {
     $("sdBid").innerHTML = last ? `Standing bid: at least ${plural(qty, face)}` : "No bid was made.";
     $("sdVerdict").className = "verdict wrong";
     $("sdVerdict").textContent = `${nameOf(Number(end.args.loser))} ran out of time and loses a die.`;
-    $("sdProof").innerHTML = `Timeout claimed on chain: <a href="${ETHERSCAN}/tx/${end.tx}" target="_blank" rel="noopener">transaction</a>.`;
+    $("sdProof").innerHTML = `Timeout claimed on chain: <a href="${ETHERSCAN}/tx/${end.tx}" target="_blank" rel="noopener">transaction</a>. <a href="./verify.html?table=${gameId}&amp;round=${round}">Verify this round</a>.`;
     return;
   }
   const right = count >= qty;
@@ -378,7 +394,8 @@ async function showdown(force = false) {
   $("sdVerdict").textContent = `${end.args.bidWasRight ? "The bid was good" : "The bid was a bluff"}: ${nameOf(Number(end.args.loser))} loses a die.` +
     (final ? ` That was the last call: ${nameOf(Number(over!.args.winner))} ${nameOf(Number(over!.args.winner)) === "You" ? "win" : "wins"} the game.` : "");
   $("sdProof").innerHTML = `The contract counted while every die was encrypted and only opened the yes-or-no answer, signed by the decryption network and checked on chain
-    (<a href="${ETHERSCAN}/tx/${end.tx}" target="_blank" rel="noopener">settle transaction</a>). Recount from the dice above: ${right === end.args.bidWasRight ? '<span class="ok">matches</span>' : '<b>does not match</b>'}.`;
+    (<a href="${ETHERSCAN}/tx/${end.tx}" target="_blank" rel="noopener">settle transaction</a>). Recount from the dice above: ${right === end.args.bidWasRight ? '<span class="ok">matches</span>' : '<b>does not match</b>'}.
+    <a href="./verify.html?table=${gameId}&amp;round=${round}">Verify this round</a> (signatures too, no wallet).`;
   if (!force) sfx(end.args.bidWasRight ? "hurt" : "win");
 }
 function pickRound(r: number) {
@@ -424,10 +441,10 @@ function render(rolled = false) {
   if (seat >= 0 && g.phase !== 0) {
     const n = g.diceLeft[seat];
     $("diceMe").innerHTML = mineKnown ? mineKnown.map((d) => die(d, rolled ? "roll" : "")).join("")
-      : Array.from({ length: n }, () => cupped()).join("");
+      : Array.from({ length: n }, () => cupped(dealing === key ? "shake" : "")).join("");
     $("diceMe").title = mineKnown ? "" : "Your dice are under the cup. Look to decrypt them in this browser.";
     $("nameMe").textContent = g.phase === 3 ? (g.winner === seat ? "You won" : "You") : "You";
-    $("countMe").textContent = n ? (mineKnown ? `${n} dice, only you can see them` : `${n} dice under your cup · tap to look`) : "out of dice";
+    $("countMe").textContent = n ? (mineKnown ? `${n} dice, only you can see them` : dealing === key ? "Dealing your dice: decrypting them in this browser…" : `${n} dice under your cup · tap to look`) : "out of dice";
   } else {
     $("diceMe").innerHTML = ""; $("nameMe").textContent = seat >= 0 ? "You" : "";
     $("countMe").textContent = seat >= 0 ? "seated" : g.phase === 0 && g.joined < g.seats ? "A seat is free." : "You are watching.";
@@ -435,7 +452,7 @@ function render(rolled = false) {
   $("bidline").innerHTML = g.phase === 0 ? "Waiting for players" : g.phase === 3 ? `${nameOf(g.winner)} ${nameOf(g.winner) === "You" ? "win" : "wins"} the game`
     : g.bidFace ? `At least ${plural(g.bidQty, g.bidFace)}` : "No bid yet";
   const myTurn = g.phase === 1 && g.turn === seat;
-  $("status").textContent = g.phase === 0 ? (g.joined < g.seats ? "Free seats fill with the house after about 30 s." : "")
+  $("status").textContent = g.phase === 0 ? (g.joined < g.seats ? (stakeInfo?.stake ? "Free seats fill with the house after about 30 s." : "The house takes the free seats in a few seconds.") : "")
     : g.phase === 1 ? (myTurn ? "Your turn: raise the bid or call liar." : `${nameOf(g.turn)} to play.`)
     : g.phase === 2 ? "Liar! The contract has counted under encryption. Revealing the verdict…" : `Round ${g.round}.`;
   // controls
@@ -511,6 +528,90 @@ async function lobby() {
   }).join("");
 }
 
+// ---------------------------------------------------------------------------------------------------------------- one click
+// "Play a round now": a game key made in this browser, its test gas covered by the house (POST /api/gas on this site: a small
+// Sepolia transfer, see sponsor/worker.js), a free table for you and House A, your dice decrypted here. No wallet, no faucet.
+const QUICK_SLOT = "hushdice.quick.v1";
+const QSTEPS: [string, string][] = [
+  ["key", "Make a game key in this browser"],
+  ["gas", "The house covers your test gas"],
+  ["table", "Open a free table for you and House A"],
+  ["house", "House A sits down"],
+  ["dice", "Roll your five encrypted dice and decrypt them here"],
+];
+function qset(id: string, state: "now" | "done" | "fail", text?: string) {
+  const li = document.querySelector<HTMLLIElement>(`#quick li[data-q="${id}"]`);
+  if (!li) return;
+  li.className = state;
+  if (text) li.innerHTML = `<span>${text}</span>`;
+}
+async function sponsorGas(): Promise<string> {
+  let j: any = {};
+  let ok = false;
+  try {
+    const r = await fetch("/api/gas", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address: me }) });
+    j = await r.json().catch(() => ({}));
+    ok = r.ok && !!j.ok;
+  } catch (e) { log(`Gas: ${errText(e)}`); }
+  if (!ok) throw new Error(j.message || "The house could not cover your gas just now.");
+  if (j.tx) log(`Gas from the house: ${j.amount} SepoliaETH, tx ${j.tx}`);
+  for (let i = 0; i < 45; i++) { await showBalance().catch(() => {}); if (keyBalance >= MIN_GAS) return j.tx || ""; await sleep(2000); }
+  throw new Error("The gas transfer has not arrived yet. Wait a minute and press Play again.");
+}
+async function waitFor(cond: () => boolean, ms: number) { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) return false; await sleep(700); } return true; }
+let quickBusy = false;
+async function quickPlay() {
+  if (quickBusy) return;
+  quickBusy = true; quickActive = true; quickNeedsFunds = false;
+  const q = $("quick");
+  q.hidden = false;
+  q.innerHTML = QSTEPS.map(([id, t]) => `<li data-q="${id}"><span>${t}</span></li>`).join("");
+  let step = "key";
+  try {
+    qset("key", "now");
+    if (mode !== "key") await useKey();
+    qset("key", "done", `Game key <code>${short(me)}</code> made in this browser. It signs your moves, so there are no pop-ups.`);
+    // An unfinished one-click table: go straight back to it.
+    let last = 0n;
+    try { last = BigInt(localStorage.getItem(QUICK_SLOT) || "0"); } catch { /* ignore */ }
+    if (last) {
+      const t = await readGame(last).catch(() => null);
+      if (t && t.phase > 0 && t.phase < 3 && t.players.some((a) => a.toLowerCase() === me.toLowerCase())) {
+        for (const [id] of QSTEPS) qset(id, "done");
+        qset("table", "done", `Back to your table ${last}.`);
+        await openTable(last);
+        return;
+      }
+    }
+    step = "gas"; qset("gas", "now");
+    await showBalance();
+    if (keyBalance >= MIN_GAS) qset("gas", "done", `Your game key already has test gas (${keyBalance.toFixed(4)} SepoliaETH).`);
+    else {
+      const tx = await sponsorGas();
+      qset("gas", "done", `The house covered your test gas${tx ? ` (<a href="${ETHERSCAN}/tx/${tx}" target="_blank" rel="noopener">transfer</a>)` : ""}.`);
+    }
+    step = "table"; qset("table", "now");
+    const t = await create(2, 0, true);
+    try { localStorage.setItem(QUICK_SLOT, String(t.id)); } catch { /* ignore */ }
+    qset("table", "done", `Table ${t.id} opened on Sepolia (<a href="${ETHERSCAN}/tx/${t.tx}" target="_blank" rel="noopener">transaction</a>).`);
+    step = "house"; qset("house", "now", "House A sits down: a separate player with its own key, it can read only its own dice…");
+    if (!(await waitFor(() => !!g && gameId === t.id && g.joined >= g.seats, 120000))) throw new Error("House A has not sat down yet. Your table stays open; it will join shortly.");
+    qset("house", "done", "House A sat down. It can read only its own dice, like you.");
+    step = "dice"; qset("dice", "now", "Rolling your five dice with encrypted randomness and decrypting them in this browser…");
+    if (!(await waitFor(() => !!g && myDice?.key === `${gameId}:${g.round}`, 150000))) throw new Error("Your dice are still being decrypted. Tap your cup in a moment.");
+    qset("dice", "done", "Your dice are in front of you. Nobody else can read them. Your move: bid, or wait for the house to bid and call liar.");
+    $("table").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (e) {
+    const m = errText(e);
+    qset(step, "fail", m);
+    if (step === "gas") {
+      quickNeedsFunds = true; $("keybox").hidden = false;
+      qset("gas", "fail", `${m} You can still play: send 0.002 Sepolia ETH to your game key <code>${me}</code> (or press "Send 0.005 from my wallet" below), then press Play again.`);
+    }
+    throw e;
+  } finally { quickBusy = false; }
+}
+
 // ---------------------------------------------------------------------------------------------------------------- records
 // Per-player records from every table's public events (no wallet needed). Read in the background after the table is drawn,
 // at most once a minute, from the same cached, windowed log stream as the tables; a failed read keeps the last good numbers.
@@ -537,6 +638,7 @@ function on(id: string, fn: () => Promise<void> | void) {
   $(id).addEventListener("click", () => Promise.resolve().then(fn).then(() => refresh()).catch((e) => { const m = errText(e); log(`Error: ${m}`); toast(m); busy = false; render(); }));
 }
 on("useKey", useKey);
+on("quickPlay", quickPlay);
 on("useWallet", useWallet);
 on("showChips", showChips);
 on("claimChips", claimChips);
@@ -568,6 +670,16 @@ document.querySelectorAll<HTMLButtonElement>(".pill.stake").forEach((b) => b.add
 }));
 $("lobby").addEventListener("click", (e) => { const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-open]"); if (b) openTable(BigInt(b.dataset.open!)).catch((x) => toast(errText(x))); });
 $<HTMLAnchorElement>("contractLink").href = `${ETHERSCAN}/address/${HUSHDICE_ADDRESS}`;
+$("filmLink").addEventListener("click", (e) => {
+  if (!("credentialless" in HTMLIFrameElement.prototype)) return; // opens on YouTube
+  e.preventDefault();
+  const f = document.createElement("iframe");
+  f.setAttribute("credentialless", "");
+  f.src = "https://www.youtube-nocookie.com/embed/NLr2nvt4BDY?autoplay=1&rel=0&playsinline=1";
+  f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true; f.title = "Hushdice demo video";
+  const box = document.createElement("div"); box.className = "poster"; box.append(f);
+  $("filmLink").replaceWith(box);
+});
 
 setInterval(() => {
   if (!g || g.phase !== 1) { $("clock").textContent = ""; return; }
